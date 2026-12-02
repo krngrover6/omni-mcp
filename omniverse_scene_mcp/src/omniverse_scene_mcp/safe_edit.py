@@ -154,6 +154,82 @@ async def _undo_count(call: Call) -> int | None:
     return count if isinstance(count, int) else None
 
 
+_MOVE_PROPS = (("translation", "xformOp:translate"), ("rotation", "xformOp:rotateXYZ"), ("scale", "xformOp:scale"))
+
+
+def _property_targets(tool: str, arguments: dict[str, Any]) -> list[tuple[str, str]]:
+    """(prim path, property) pairs the edit writes, for the tools where that is clear from the arguments."""
+    if tool == "scene_set_attribute" and isinstance(arguments.get("path"), str) and isinstance(arguments.get("name"), str):
+        return [(arguments["path"], arguments["name"])]
+    if tool == "scene_move" and isinstance(arguments.get("path"), str):
+        return [(arguments["path"], prop) for key, prop in _MOVE_PROPS if arguments.get(key) is not None]
+    if tool == "scene_bind_material" and isinstance(arguments.get("prim_path"), str):
+        return [(arguments["prim_path"], "material:binding")]
+    return []
+
+
+async def writes_to(call: Call, tool: str, arguments: dict[str, Any], paths: list[str]) -> dict[str, Any] | None:
+    """Which file the edit lands in, and whether it will really show.
+
+    Traps seen live: an edit in a weaker layer stays hidden (Day 4: radius 90 in the layout layer, 30 still shown,
+    'Overridden in a stronger layer'); a plain value under time samples is hidden by the animation; edits on a
+    referenced/payloaded prim are overrides in the authoring layer, not changes to that file (waypoints and kinds
+    landed in other files than expected). Read-only; None when the layer stack cannot be read.
+    """
+    layers, error = await _safe_call(call, "scene_layers", {})
+    if error is not None or not isinstance(layers, dict) or _failed(layers):
+        return None
+    stack = [item for item in layers.get("layers") or [] if isinstance(item, dict) and item.get("strength_rank") is not None]
+    target = next((item for item in stack if item.get("is_edit_target")), None)
+    if target is None:
+        return None
+    rank = target["strength_rank"]
+    name = target.get("display_name") or target.get("identifier")
+    info: dict[str, Any] = {
+        "layer": name,
+        "identifier": target.get("identifier"),
+        "role": target.get("role"),
+        "stronger_layers": [item.get("display_name") for item in stack if item["strength_rank"] < rank
+                            and item.get("role") != "session"][:6],
+        "warnings": [],
+        "notes": [],
+    }
+    if target.get("role") == "session":
+        info["warnings"].append("The authoring layer is the SESSION layer: it is never saved, so this change is lost "
+                                "when the scene closes. Put the pen (authoring layer) on a real file first.")
+    for path, prop in _property_targets(tool, arguments)[:3]:
+        where, error = await _safe_call(call, "scene_where_is", {"prim_path": path, "attribute": prop})
+        if error is not None or not isinstance(where, dict) or _failed(where):
+            continue  # a new attribute has no opinions yet: nothing can hide it
+        for entry in where.get("opinions") or []:
+            other = entry.get("local_strength_rank")
+            summary = str(entry.get("value_summary") or "")
+            if other is None or other >= rank or summary.startswith("no default") and not entry.get("time_sample_count"):
+                continue
+            info["warnings"].append(
+                f"{entry.get('display_name')} is stronger than {name} and already sets {path}.{prop}: your change "
+                f"is saved in {name} but will NOT show (Composer: 'Overridden in a stronger layer'). Put the pen on "
+                f"{entry.get('display_name')}, or remove the value there.")
+            break
+        keyed = next((entry for entry in where.get("opinions") or [] if entry.get("time_sample_count")), None)
+        if keyed and tool == "scene_set_attribute" and arguments.get("time") is None:
+            info["warnings"].append(f"{path}.{prop} is animated ({keyed['time_sample_count']} key(s) in "
+                                    f"{keyed.get('display_name')}): a plain value is hidden by the keys. Give time=... "
+                                    "to change a key instead.")
+    for path in paths[:3]:
+        where, error = await _safe_call(call, "scene_where_is", {"prim_path": path})
+        if error is not None or not isinstance(where, dict) or _failed(where):
+            continue
+        defs = [entry for entry in where.get("opinions") or [] if entry.get("specifier") in ("def", "class")]
+        if defs and not any(entry.get("in_local_layer_stack") for entry in defs):
+            source = defs[0].get("display_name")
+            info["notes"].append(f"{path} comes from {source} ({defs[0].get('arc_type')}): the change is written as "
+                                 f"an override in {name}; {source} itself stays untouched.")
+    info["plain"] = (f"This change is written into {name}." + (" " + info["warnings"][0] if info["warnings"] else
+                     " Nothing stronger hides it."))
+    return info
+
+
 def _checkpoint_plan(state: dict[str, Any]) -> tuple[bool, str]:
     if not state.get("known"):
         return False, "The scene's save state could not be read, so no checkpoint is taken; undo is the safety net."
@@ -217,6 +293,10 @@ async def _preview(call: Call, tool: str, arguments: dict[str, Any], paths: list
         return {**base, "ok": False, "step": "preview", "error": f"The preview failed, so nothing will be applied: "
                 f"{error}", "preview": preview}
     take_checkpoint, checkpoint_why = _checkpoint_plan(state)
+    try:
+        target = await writes_to(call, tool, arguments, paths)
+    except Exception:  # noqa: BLE001 - the layer check is extra; the preview itself still stands
+        target = None
     code = secrets.token_hex(3)
     _PENDING[code] = {"fingerprint": _fingerprint(tool, arguments), "stage": state.get("stage"),
                       "before": before, "created": now()}
@@ -224,6 +304,7 @@ async def _preview(call: Call, tool: str, arguments: dict[str, Any], paths: list
         **base, "ok": True, "step": "preview", "changed": False,
         "preview": _without_dry_run_hints(preview),
         "prims_now": before,
+        "writes_to": target,
         "safety_net": {"checkpoint_first": take_checkpoint, "why": checkpoint_why,
                        "undo": "scene_undo_last undoes it afterwards" if _undoable(preview) else
                        ("checked right after applying: most router edits land on the undo history "
