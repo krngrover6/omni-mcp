@@ -2041,6 +2041,52 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
             return _error("path is required: the 'path' scene_capture_viewport returned", target="scene")
         return _live_payload(router._scene.capture_status(path.strip()))
 
+    @app.tool(name="viewport_look")
+    async def viewport_look(width: int = 960, wait_seconds: float = 8.0, limit: int = 20) -> dict:
+        """Read-only: LOOK at the live app in one call: a screenshot of the active viewport (waits until it is
+        written; a copy resized to `width` px keeps it cheap to view: open image_path to see it) plus what the camera
+        sees (prims in view, biggest on screen first, distance in metres), the camera, selection and render mode.
+        Changes nothing: camera and render settings stay as they are."""
+        if isinstance(width, bool) or not isinstance(width, int) or not 64 <= width <= 4096:
+            return _error("width must be a whole number of pixels from 64 to 4096", target="scene")
+        try:
+            wait = min(max(float(wait_seconds), 1.0), 30.0)
+        except (TypeError, ValueError):
+            return _error("wait_seconds must be a number of seconds (1-30)", target="scene")
+        result: dict[str, Any] = {"target": "scene", "action": "viewport_look", "read_only": True}
+        rpc = getattr(getattr(router._scene, "_bridge", None), "_rpc", None)
+        if callable(rpc):
+            try:
+                view = rpc("feature_call", {"tool": "viewport_view_info", "arguments": {"limit": limit}})
+            except Exception as exc:  # noqa: BLE001 - the picture is still useful without the prim list
+                view = {"ok": False, "error": str(exc)[:300]}
+            if isinstance(view, dict) and view.get("ok"):
+                result["view"] = {k: v for k, v in view.items() if k not in ("ok", "read_only")}
+            else:
+                result["view_note"] = ("What-the-camera-sees list unavailable (reload the bridge in the app to get it): "
+                                       + str((view or {}).get("error") or (view or {}).get("message") or "")[:200])
+        started = router._scene.capture_viewport(None, width=width, height=None)
+        if not started.get("ok"):
+            return _live_payload({**result, **started})
+        path = started["path"]
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + wait
+        status: dict[str, Any] = {}
+        while True:
+            status = router._scene.capture_status(path)
+            if not status.get("ok") or status.get("ready") or loop.time() > deadline:
+                break
+            await asyncio.sleep(0.3)
+        image = status.get("resized_path") or (path if status.get("ready") else None)
+        result.update(ok=bool(image), image_path=image, full_size_path=path, camera=started.get("camera"),
+                      resolution=started.get("resolution"))
+        if image:
+            result["how_to_see"] = "Open image_path (an image) to look at it; 'view' lists what is in the picture."
+        else:
+            result["message"] = status.get("note") or status.get("message") or "The screenshot was not written in time."
+            result["stalled"] = bool(status.get("stalled"))
+        return result
+
     @app.tool(name="sim_status")
     def sim_status() -> dict:
         """Read-only: whether the live app's simulation (timeline and physics) is playing, paused or stopped, the

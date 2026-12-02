@@ -224,6 +224,8 @@ TOOL_CATALOG: dict[str, list[dict[str, Any]]] = {
               "settings untouched).", "scene_capture_viewport()", True, True),
         _tool("scene_capture_status", "Check whether a viewport screenshot has been written yet.",
               'scene_capture_status(path="C:/.../viewport_20261022_101500_000000.png")', False, True),
+        _tool("viewport_look", "Screenshot + what the camera sees (prims in view, distances) in one call; changes "
+              "nothing.", "viewport_look(width=960)", False, True),
         _tool("sim_status", "Is the simulation playing, paused or stopped, and at what time.", "sim_status()", False, True),
         _tool("sim_play", "Play the simulation: physics moves simulated prims until sim_stop (simulation state only).",
               "sim_play()", True, True),
