@@ -169,6 +169,7 @@ _add("asset_edit", "material_replace asset_repoint material_bind_pattern", "stag
 _add("asset_audit", "texture_check units_check", "stage", "Live insight")
 _add("save_check", "save_check risky_step_check", "stage", "Live insight")
 _add("instance_help", "instance_edit_help", "stage", "Live insight")
+_add("vehicle_check", "vehicle_symmetry_check", "stage", "Live insight")
 _add("asset_edit", "asset_collect material_library_create", "local", "Assets & physics",
      "asset_collect material_library_create")
 _add("kit_members", "kit_object_members:object_members", "kit", "Knowledge & docs")

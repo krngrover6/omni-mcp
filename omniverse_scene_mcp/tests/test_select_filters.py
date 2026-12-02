@@ -26,3 +26,19 @@ def test_scene_select_filters_by_name_and_type():
     assert select(type_name="Mesh", under="/World/Fences", limit=2)["truncated"] is True
     assert select(name_contains="NoSuchThing")["ok"] is False
     assert select()["ok"] is False  # no paths and no filter
+
+
+def test_scene_layers_brief_drops_usual_fields_only():
+    from omniverse_scene_mcp.server import _brief_layers
+
+    full = {"ok": True, "layers": [{"strength_rank": 1, "display_name": "nova_opt.usda", "is_edit_target": False,
+                                    "muted": False, "missing": False, "offset": {"offset": 0, "scale": 1},
+                                    "permission_to_edit": True, "dirty": True},
+                                   {"strength_rank": 2, "display_name": "nova_mat.usda", "is_edit_target": True,
+                                    "muted": True, "offset": {"offset": 10, "scale": 1}, "permission_to_edit": False}]}
+    brief = _brief_layers(full)
+    first, second = brief["layers"]
+    assert first == {"strength_rank": 1, "display_name": "nova_opt.usda", "is_edit_target": False, "dirty": True}
+    assert second["muted"] is True and second["offset"] == {"offset": 10, "scale": 1}  # unusual values stay
+    assert second["permission_to_edit"] is False and "brief=False" in brief["brief_note"]
+    assert _brief_layers({"ok": False, "error": "x"}) == {"ok": False, "error": "x"}

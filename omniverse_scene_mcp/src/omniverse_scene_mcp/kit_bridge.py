@@ -361,14 +361,18 @@ class LiveKitSceneBridge:
     def find_prims(self, query: str, scope_path: str | None = None) -> list[PrimRecord]:
         stage = self._require_stage()
         query_lower = query.lower().strip()
+        query_compact = _compact(query_lower)
         scope_prefix = f"{scope_path.rstrip('/')}/" if scope_path else None
         matches: list[PrimRecord] = []
         for prim in stage.Traverse():
             prim_path = str(prim.GetPath())
             if scope_prefix and not (prim_path == scope_path or prim_path.startswith(scope_prefix)):
                 continue
-            haystack = " ".join(filter(None, [prim_path, prim.GetTypeName() or "", str(prim.GetPath())])).lower()
-            if query_lower in haystack:
+            # The Stage panel can show DISPLAY names ("Body Box Cover") instead of prim names
+            # (tn__BodyBoxCover_mC8): seen live 2026-12-02, a search by the shown name found nothing.
+            display = _display_name(prim)
+            haystack = " ".join(filter(None, [prim_path, prim.GetTypeName() or "", display])).lower()
+            if query_lower in haystack or (query_compact and query_compact in _compact(haystack)):
                 matches.append(self._prim_to_record(prim))
         return matches
 
@@ -1733,6 +1737,23 @@ def _quat_for_op(op, quat):
     if precision == UsdGeom.XformOp.PrecisionHalf:
         return Gf.Quath(quat.GetReal(), Gf.Vec3h(quat.GetImaginary()))
     return Gf.Quatd(quat.GetReal(), Gf.Vec3d(quat.GetImaginary()))
+
+
+_NOT_ALNUM = re.compile(r"[^a-z0-9]+")
+
+
+def _compact(text: str) -> str:
+    """Lower-case letters and digits only: 'Body Box Cover' and 'tn__BodyBoxCover_mC8' both contain 'bodyboxcover'."""
+    return _NOT_ALNUM.sub("", text.lower())
+
+
+def _display_name(prim: Any) -> str:
+    """The prim's displayName metadata (what the Stage panel shows with Show Display Names), or ''."""
+    try:
+        value = prim.GetMetadata("displayName")
+    except Exception:  # noqa: BLE001 - metadata reading must never break a search
+        return ""
+    return str(value) if value else ""
 
 
 def _same_file(first: str, second: str) -> bool:

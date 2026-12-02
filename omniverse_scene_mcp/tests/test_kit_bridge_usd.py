@@ -749,3 +749,18 @@ def test_bridge_edits_without_the_edits_module_need_a_bridge_update():
         assert result["ok"] is False and result["needs_bridge_update"] is True and result["method"] == method
     assert edits_info["available"] is False and edits_info["error"]
     assert stage.GetRootLayer().ExportToString() == before
+
+
+def test_find_matches_display_names_and_ignores_spaces_and_underscores():
+    stage = Usd.Stage.CreateInMemory()
+    UsdGeom.Xform.Define(stage, "/World")
+    cover = UsdGeom.Xform.Define(stage, "/World/tn__BodyBoxCover_mC8").GetPrim()
+    cover.SetMetadata("displayName", "Body Box Cover")
+    wheel = UsdGeom.Xform.Define(stage, "/World/tn__110001_1_ASM1_vDzCl0").GetPrim()
+    wheel.SetMetadata("displayName", "Wheel Left")
+    with _bridge(stage) as bridge:
+        assert [r.path for r in bridge.find_prims("Body Box Cover")] == ["/World/tn__BodyBoxCover_mC8"]
+        assert [r.path for r in bridge.find_prims("bodyboxcover")] == ["/World/tn__BodyBoxCover_mC8"]
+        assert [r.path for r in bridge.find_prims("wheel left")] == ["/World/tn__110001_1_ASM1_vDzCl0"]
+        assert [r.path for r in bridge.find_prims("tn__BodyBoxCover")] == ["/World/tn__BodyBoxCover_mC8"]
+        assert bridge.find_prims("Lidar") == []

@@ -177,6 +177,34 @@ _APPLIED_NOT_RECORDED = (
 )
 
 
+# Per-layer fields scene_layers(brief=True) drops when they hold their usual value (seen live 2026-12-02: three layers
+# came back as ~3.5 KB, most of it identity offsets and True/False flags nobody needed).
+_LAYER_USUAL: dict[str, Any] = {
+    "muted": False, "missing": False, "read_only": False, "prim_spec_count_capped": False,
+    "permission_to_edit": True, "permission_to_save": True, "file_writable": True, "anonymous": False,
+    "authored_path": None, "parent": None, "depth": 0,
+}
+_IDENTITY_OFFSET = {"offset": 0, "scale": 1}
+
+
+def _brief_layers(result: Any) -> Any:
+    """scene_layers result with usual-valued per-layer fields left out (a note says how to see them)."""
+    if not isinstance(result, dict) or not isinstance(result.get("layers"), list):
+        return result
+    layers = []
+    for item in result["layers"]:
+        if not isinstance(item, dict):
+            layers.append(item)
+            continue
+        kept = {key: value for key, value in item.items()
+                if not (key in _LAYER_USUAL and value == _LAYER_USUAL[key])
+                and not (key in ("offset", "offset_to_root") and value == _IDENTITY_OFFSET)}
+        layers.append(kept)
+    return {**result, "layers": layers,
+            "brief_note": "Fields with their usual value (no offset, not muted/missing, editable) are left out; "
+                          "brief=False shows all."}
+
+
 def _error(message: str, **extra: Any) -> dict:
     return {"ok": False, "message": message, **extra}
 
@@ -2681,13 +2709,17 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
         return {**_homework_live_or_file(router, method, result, file_action, hint=_LAYER_FILE_HINT), "action": method}
 
     @app.tool(name="scene_layers")
-    def scene_layers(scene_file: str | None = None) -> dict:
+    def scene_layers(scene_file: str | None = None, brief: bool = True) -> dict:
         """Read-only: the layer stack, strongest first (session layer, root layer, then its sublayers depth-first),
         with each layer's strength rank, the edit target, muted and missing layers, unsaved edits and the layers
         that references and payloads bring in, explained for a beginner (the 'L' in LIVRPS). Without scene_file it
         reads the LIVE open stage, else the live scene's SAVED file when the bridge cannot; scene_file reads a saved
-        file read-only. Nothing is changed."""
-        return _layer_read("layer_stack", scene_file, layer_manager.layer_stack, lambda: router._scene.layer_stack())
+        file read-only. brief=True (default) leaves out per-layer fields that only hold their usual value (no time
+        offset, not muted/missing/read-only, editable and saveable); brief=False shows every field. Nothing is
+        changed."""
+        result = _layer_read("layer_stack", scene_file, layer_manager.layer_stack,
+                             lambda: router._scene.layer_stack())
+        return _brief_layers(result) if brief is not False else result
 
     @app.tool(name="scene_where_is")
     def scene_where_is(prim_path: str, attribute: str | None = None, scene_file: str | None = None) -> dict:
