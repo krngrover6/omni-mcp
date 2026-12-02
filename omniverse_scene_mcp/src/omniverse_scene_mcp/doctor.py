@@ -358,8 +358,9 @@ def diagnose(
                 steps.append(f"Close {app['app']} (save your scene first if you want to keep it) and open it again "
                              "with its study shortcut: the last reload did not refresh every module.")
             if part["status"] == "needs_reload":
-                steps.append(f"In {app['app']}: Window > Script Editor > File > Open {app['reload']} > Run "
-                             "(reloads the bridge; your scene is not changed).")
+                steps.append(f"Reload the {app['app']} bridge: call bridge_reload(app='{app['key']}') (no clicks; "
+                             f"your scene is not changed). If that says the bridge is too old, once by hand: in "
+                             f"{app['app']}: Window > Script Editor > File > Open {app['reload']} > Run.")
         if logs is not None:
             try:
                 summary = logs(app["key"])

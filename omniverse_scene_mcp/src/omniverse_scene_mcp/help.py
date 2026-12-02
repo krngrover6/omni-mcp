@@ -226,6 +226,10 @@ TOOL_CATALOG: dict[str, list[dict[str, Any]]] = {
               'scene_capture_status(path="C:/.../viewport_20261022_101500_000000.png")', False, True),
         _tool("viewport_look", "Screenshot + what the camera sees (prims in view, distances) in one call; changes "
               "nothing.", "viewport_look(width=960)", False, True),
+        _tool("bridge_reload", "Reload Composer's / Isaac's bridge with the new MCP code, no Script Editor click "
+              "(self-tested; old bridge kept on failure).", "bridge_reload(app='composer')", False, True),
+        _tool("bridge_reload_status", "When the last bridge reload ran and how it went.",
+              "bridge_reload_status(app='isaac')", False, True),
         _tool("sim_status", "Is the simulation playing, paused or stopped, and at what time.", "sim_status()", False, True),
         _tool("sim_play", "Play the simulation: physics moves simulated prims until sim_stop (simulation state only).",
               "sim_play()", True, True),

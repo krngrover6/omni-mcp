@@ -2087,6 +2087,65 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
             result["stalled"] = bool(status.get("stalled"))
         return result
 
+    def _reload_app(app_name: str | None) -> str | dict:
+        if app_name in (None, ""):
+            active = _scene_targets_view(router).get("active")
+            if active not in ("composer", "isaac"):
+                return _error("The router points at no app; say app='composer' or app='isaac'", target="scene")
+            return active
+        if app_name not in ("composer", "isaac"):
+            return _error("app must be 'composer' or 'isaac'", target="scene")
+        return app_name
+
+    @app.tool(name="bridge_reload")
+    async def bridge_reload(app: str | None = None, wait_seconds: int = 90) -> dict:
+        """Reload the scene bridge of USD Composer or Isaac Sim with the current MCP code, WITHOUT the Script Editor
+        click: the app runs its own reload script (composer-study/reload_composer_bridge.py or
+        isaacsim-study/reload_mcp_bridge.py), which self-tests the new code first and keeps or restores the old bridge
+        on any failure; the open scene is never changed. app defaults to the app the router points at. Waits for the
+        result (bridge-reload-result.json). A bridge older than this tool needs ONE manual reload first."""
+        from . import bridge_reload as reload_module
+        from .http_bridge import HttpSceneBridge
+
+        name = _reload_app(app)
+        if isinstance(name, dict):
+            return name
+        try:
+            wait = min(max(int(wait_seconds), 5), 300)
+        except (TypeError, ValueError):
+            return _error("wait_seconds must be a whole number of seconds (5-300)", target="scene")
+        endpoint = scene_targets().get(name)
+        since = datetime.now().strftime(reload_module.STAMP)
+        try:
+            reply = HttpSceneBridge(endpoint)._rpc(
+                "feature_call", {"tool": "bridge_reload_self", "arguments": {"app": name}})
+        except Exception as exc:  # noqa: BLE001 - app closed, or a bridge from before this tool
+            reply = {"ok": False, "error": str(exc), "unreachable": True}
+        if not isinstance(reply, dict) or not reply.get("ok"):
+            text = json.dumps(reply)[:300]
+            manual = f"Window > Script Editor > File > Open {'/'.join(reload_module.SCRIPTS[name])} > Run"
+            if "Unknown live feature" in text or "Unsupported" in text or "needs_bridge_update" in text:
+                return _error(f"This {name} bridge is older than bridge_reload: reload it by hand ONCE ({manual}); "
+                              "after that bridge_reload works without clicks.", target="scene", app=name)
+            if isinstance(reply, dict) and reply.get("unreachable"):
+                return _error(f"The {name} bridge did not answer ({text}). Is the app open?", target="scene",
+                              app=name, manual=manual)
+            return {"target": "scene", "ok": False, "app": name, "reply": reply}
+        report = await reload_module.wait_for_result(reload_module.result_path(name, _workspace_root()), since, wait)
+        return {"target": "scene", **reload_module.summarize(name, report, wait)}
+
+    @app.tool(name="bridge_reload_status")
+    def bridge_reload_status(app: str | None = None) -> dict:
+        """Read-only: the last bridge reload of USD Composer or Isaac Sim (its bridge-reload-result.json, summarized):
+        when, status, self-tests, whether every module came back fresh."""
+        from . import bridge_reload as reload_module
+
+        name = _reload_app(app)
+        if isinstance(name, dict):
+            return name
+        report = reload_module.read_result(reload_module.result_path(name, _workspace_root()))
+        return {"target": "scene", "read_only": True, **reload_module.summarize(name, report, 0)}
+
     @app.tool(name="sim_status")
     def sim_status() -> dict:
         """Read-only: whether the live app's simulation (timeline and physics) is playing, paused or stopped, the
