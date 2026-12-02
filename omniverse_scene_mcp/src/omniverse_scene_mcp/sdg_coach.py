@@ -354,8 +354,13 @@ def sdg_where_am_i(stage: Any, max_prims: int = 50000) -> dict[str, Any]:
     add(3, "labels", bool(labelled), label_text,
         "Tag what you want in the answer sheets: semantic_labels (preview first) or rep.modify.semantics.")
     if old_labels:
-        add(3, "old-style labels", False, f"{len(old_labels)} prim(s) with the OLD SemanticsAPI, e.g. {old_labels[0]}",
-            "Upgrade them to LabelsAPI: isaacsim.core.experimental.utils.semantics.upgrade_prim_semantics_to_labels.")
+        # Seen live 2026-12-02: NVIDIA's warehouse carries 496 old tags on beams/racks. They only matter when those
+        # objects should be in the answer sheets, so this is a warning, not the next step.
+        steps.append({"step": 3, "part": "old-style labels", "status": "warning",
+                      "found": f"{len(old_labels)} prim(s) with the OLD SemanticsAPI, e.g. {old_labels[0]}",
+                      "do_next": "Only if you want these objects in your data: upgrade them to LabelsAPI "
+                                 "(isaacsim.core.experimental.utils.semantics.upgrade_prim_semantics_to_labels); "
+                                 "Isaac 6 tools read LabelsAPI."})
     if gprims:
         add(3, "unlabelled geometry", None, f"{len(unlabelled)} of {gprims} geometry prim(s) have no tag (they will be "
             "background)" + (f", e.g. {unlabelled[0]}" if unlabelled else ""))
@@ -364,9 +369,15 @@ def sdg_where_am_i(stage: Any, max_prims: int = 50000) -> dict[str, Any]:
          else "none saved in the scene (normal: Replicator usually builds them when the script runs)"))
     track = "actor" if characters or navmesh else "replicator"
     if track == "actor":
-        add(3, "characters", bool(characters), f"{len(characters)} character(s) (SkelRoot)")
+        add(4, "characters", bool(characters), f"{len(characters)} character(s) (SkelRoot)")
         add(3, "NavMesh", bool(navmesh), f"{len(navmesh)} NavMesh prim(s)",
             "Characters need a NavMesh (walkable floor map) to move.")
+        # Same checks, Actor route numbers: scene/lights -> 3 Environment, labels -> 4, cameras -> 5 Sensors.
+        actor_step = {"lights": 3, "units": 3, "NavMesh": 3, "labels": 4, "old-style labels": 4,
+                      "unlabelled geometry": 4, "characters": 4, "cameras": 5,
+                      "render products / Replicator graph": 6}
+        for row in steps:
+            row["step"] = actor_step.get(row["part"], row["step"])
     missing = [row for row in steps if row["status"] == "missing"]
     missing.sort(key=lambda row: row["step"])
     if missing:

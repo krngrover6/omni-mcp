@@ -66,7 +66,8 @@ def test_where_am_i_points_at_the_first_missing_step():
     assert parts["cameras"]["found"].startswith("1 own camera") and "box" in parts["labels"]["found"]
     assert parts["unlabelled geometry"]["found"].startswith("1 of 2")  # Box/Mesh inherits the tag, Floor has none
     old = sdg_coach.sdg_where_am_i(_scene(old=True))
-    assert any(row["part"] == "old-style labels" for row in old["checks"])
+    row = next(row for row in old["checks"] if row["part"] == "old-style labels")
+    assert row["status"] == "warning" and "ready to capture" in old["verdict"]  # a warning never blocks
 
 
 def test_where_am_i_actor_scene_needs_navmesh():
@@ -75,7 +76,7 @@ def test_where_am_i_actor_scene_needs_navmesh():
     result = features.invoke("sdg_where_am_i", {}, stage=stage)
     parts = {row["part"]: row for row in result["checks"]}
     assert result["track_guess"] == "actor" and parts["NavMesh"]["status"] == "missing"
-    assert "NavMesh" in result["verdict"]
+    assert "step 3 (NavMesh)" in result["verdict"] and parts["cameras"]["step"] == 5  # Actor route numbers
 
 
 # ------------------------------------------------------------------------------------------------ Actor SDG YAML
