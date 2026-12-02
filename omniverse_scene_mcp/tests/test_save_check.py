@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 try:
-    from pxr import Sdf, Usd, UsdGeom
+    from pxr import Gf, Sdf, Usd, UsdGeom
 except ImportError:  # pragma: no cover
     import unittest
 
@@ -68,3 +68,18 @@ def test_risky_step_check_says_save_first_then_gives_the_way_back():
     anon = Usd.Stage.CreateInMemory()
     assert "never saved" in save_check.risky_step_check(anon, "something else")["do_this_first"]
     assert features.FEATURES["risky_step_check"].mutates is False
+
+
+def test_save_check_labels_composers_own_resolution_change():
+    with tempfile.TemporaryDirectory() as tmp:
+        scene = Usd.Stage.CreateNew(str(Path(tmp) / "nova_opt.usda"))
+        settings = scene.DefinePrim("/Render/RenderProduct", "RenderProduct")
+        attr = settings.CreateAttribute("resolution", Sdf.ValueTypeNames.Int2, variability=Sdf.VariabilityUniform)
+        attr.Set(Gf.Vec2i(671, 272))
+        scene.GetRootLayer().Save()
+        attr.Set(Gf.Vec2i(1331, 537))  # what Composer did on open (live, 2026-12-02)
+        result = save_check.save_check(scene)
+        row = result["changed_layers"][0]
+        assert row["app_settings_only"] is True and "viewport" in row["note"], row
+        assert result["files_with_real_changes"] == 0 and "Nothing to save" in result["plain"]
+        assert save_check.risky_step_check(scene, "scene optimizer")["ready"] is True

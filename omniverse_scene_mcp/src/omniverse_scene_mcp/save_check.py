@@ -11,11 +11,15 @@ from __future__ import annotations
 
 import difflib
 import os
+import re
 from typing import Any
 
 COMPARE_LIMIT_MB = 8.0
 MAX_LISTED = 30
 MAX_DIFF_LINES = 12
+# Lines Composer rewrites by itself (seen live 2026-12-02: opening nova_opt.usda changed the render resolution
+# 671x272 -> 1331x537, the viewport size), so the file counts as changed although the user edited nothing.
+_APP_OWN = re.compile(r"resolution|cameraSettings|renderSettings|OmniverseKit_|boundCamera|omni_layer")
 
 
 def _roles(stage: Any) -> dict[str, str]:
@@ -47,7 +51,9 @@ def _compare(layer: Any) -> dict[str, Any]:
     # Skip the header comment block: it differs only in "doc"/creator lines Composer rewrites.
     diff = [line for line in difflib.unified_diff(before, after, lineterm="", n=0)
             if line[:1] in "+-" and not line.startswith(("+++", "---"))]
-    return {"compared": True, "identical": not diff, "changed_lines": len(diff), "diff": diff[:MAX_DIFF_LINES]}
+    app_only = bool(diff) and all(_APP_OWN.search(line) for line in diff)
+    return {"compared": True, "identical": not diff, "changed_lines": len(diff), "diff": diff[:MAX_DIFF_LINES],
+            "app_settings_only": app_only}
 
 
 def save_check(stage: Any) -> dict[str, Any]:
@@ -68,7 +74,10 @@ def save_check(stage: Any) -> dict[str, Any]:
                 row.update(_compare(layer))
             except Exception as exc:  # noqa: BLE001 - one unreadable layer must not hide the others
                 row.update(compared=False, why=f"compare failed: {type(exc).__name__}: {exc}")
-        if role == "referenced/payloaded asset":
+        if row.get("app_settings_only"):
+            row["note"] = ("Only Composer's own viewport/render settings changed (e.g. the resolution = your viewport "
+                           "size); you edited nothing here. Saving is harmless but not needed.")
+        if role == "referenced/payloaded asset" and not row.get("app_settings_only"):
             if row.get("identical"):
                 row["note"] = "Marked changed, but identical to the saved file: nothing to save here."
             else:
@@ -80,7 +89,8 @@ def save_check(stage: Any) -> dict[str, Any]:
         rows.append(row)
         if len(rows) >= MAX_LISTED:
             break
-    real = [row for row in rows if row["role"] != "session layer" and not row.get("identical")]
+    real = [row for row in rows if row["role"] != "session layer" and not row.get("identical")
+            and not row.get("app_settings_only")]
     plain = ("Nothing to save: no file has real changes." if not real else
              f"A save would write {len(real)} file(s): " + ", ".join(row["file"] for row in real[:6]) + ".")
     if warnings:
@@ -112,7 +122,8 @@ def risky_step_check(stage: Any, step: str = "scene optimizer") -> dict[str, Any
     check = save_check(stage)
     root = stage.GetRootLayer()
     unsaved = [row["file"] for row in check["changed_layers"]
-               if row["role"] in ("scene file", "sublayer") and not row.get("identical")]
+               if row["role"] in ("scene file", "sublayer") and not row.get("identical")
+               and not row.get("app_settings_only")]
     never_saved = bool(root.anonymous)
     ready = not unsaved and not never_saved
     if never_saved:

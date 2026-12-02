@@ -302,7 +302,7 @@ async def _preview(call: Call, tool: str, arguments: dict[str, Any], paths: list
                       "before": before, "created": now()}
     return {
         **base, "ok": True, "step": "preview", "changed": False,
-        "preview": _without_dry_run_hints(preview),
+        "preview": _trim_children(_without_dry_run_hints(preview)),
         "prims_now": before,
         "writes_to": target,
         "safety_net": {"checkpoint_first": take_checkpoint, "why": checkpoint_why,
@@ -317,6 +317,25 @@ async def _preview(call: Call, tool: str, arguments: dict[str, Any], paths: list
 
 
 _NEXT_KEYS = ("next_step", "next")
+
+
+MAX_LISTED_CHILDREN = 8
+
+
+def _trim_children(value: Any) -> Any:
+    """Long 'children' lists cut to the first few plus a count. Seen live 2026-12-02: one scene_move preview on a CAD
+    assembly listed all 95 children (screws), which hid the useful part and cost tokens."""
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key == "children" and isinstance(item, list) and len(item) > MAX_LISTED_CHILDREN:
+                out[key] = item[:MAX_LISTED_CHILDREN] + [f"... and {len(item) - MAX_LISTED_CHILDREN} more"]
+            else:
+                out[key] = _trim_children(item)
+        return out
+    if isinstance(value, list):
+        return [_trim_children(item) for item in value]
+    return value
 
 
 def _without_dry_run_hints(value: Any) -> Any:
@@ -382,7 +401,7 @@ async def _apply(call: Call, tool: str, arguments: dict[str, Any], paths: list[s
         "changes": changes or ["No change shows in type, transform, material or children; the edit touched other "
                                "attributes (see result), or nothing at all."],
         "prims_after": after,
-        "result": result,
+        "result": _trim_children(result),
         "safety_net": safety,
         "saved": False,
         "next": ("Tell the user what changed (changes). If it looks wrong, undo it (safety_net). The scene is not "

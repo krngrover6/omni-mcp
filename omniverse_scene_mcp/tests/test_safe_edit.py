@@ -120,3 +120,12 @@ def test_prim_paths_are_found_in_values_and_mapping_keys_but_not_file_paths():
     found = safe_edit.prim_paths({"path": "/World/A", "mapping": {"/World/B": "ball"}, "asset": "/assets/x.usd",
                                   "targets": ["/World/C", "/World/A"], "note": "not a path"})
     assert found == ["/World/A", "/World/B", "/World/C"], found
+
+
+def test_long_children_lists_are_trimmed_in_previews():
+    from omniverse_scene_mcp import safe_edit as se
+
+    big = {"changes": [{"before": {"children": [f"/A/c{i}" for i in range(95)], "translation": [0, 0, 0]}}]}
+    trimmed = se._trim_children(big)["changes"][0]["before"]
+    assert len(trimmed["children"]) == se.MAX_LISTED_CHILDREN + 1 and trimmed["children"][-1] == "... and 87 more"
+    assert trimmed["translation"] == [0, 0, 0]
