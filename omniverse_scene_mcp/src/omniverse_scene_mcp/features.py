@@ -179,6 +179,7 @@ _add("kit_ui", "viewport_visible_prims", "stage", "Simulation & screenshots")
 _add("sdg_coach", "sdg_map sdg_dataset_quality", "local", "Simulation & screenshots")
 _add("sdg_coach", "sdg_actor_config_check", "local", "Simulation & screenshots", "sdg_actor_config_check")
 _add("sdg_coach", "sdg_where_am_i", "stage", "Simulation & screenshots")
+_add("sdg_expert", "sdg_design", "local", "Simulation & screenshots")
 _add("asset_edit", "asset_collect material_library_create", "local", "Assets & physics",
      "asset_collect material_library_create")
 _add("kit_members", "kit_object_members:object_members", "kit", "Knowledge & docs")

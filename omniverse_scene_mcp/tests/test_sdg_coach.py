@@ -194,3 +194,81 @@ def test_dataset_quality_clean_folder_passes():
     result = sdg_coach.sdg_dataset_quality(str(folder))
     assert result["findings"] == [] and result["verdict"].startswith("Passes")
     assert sdg_coach.sdg_dataset_quality("relative/folder")["ok"] is False
+
+
+# ------------------------------------------------------------------------------------------------ expert layer
+
+
+def _flawed_dataset(folder: Path, frames: int = 30) -> None:
+    """Many tiny 'car' boxes always in the top-left ninth, one 'bike' only: imbalance + tiny + position bias."""
+    for i in range(frames):
+        _png(folder / f"rgb_{i:04d}.png", 40 + (i * 37) % 180, width=96, height=72)
+        rows = [struct.pack("<Iiiiif", 0, 2 + j, 2, 6 + j, 6, 0.0) for j in range(10)]
+        if i == 0:
+            rows.append(struct.pack("<Iiiiif", 1, 40, 30, 80, 60, 0.1))
+        _npy(folder / f"bounding_box_2d_tight_{i:04d}.npy", _BOX, (len(rows),), b"".join(rows))
+        (folder / f"bounding_box_2d_tight_labels_{i:04d}.json").write_text(
+            json.dumps({"0": {"class": "car"}, "1": {"class": "bike"}}))
+
+
+def test_expert_dataset_findings_balance_size_position():
+    folder = Path(tempfile.mkdtemp())
+    _flawed_dataset(folder)
+    result = sdg_coach.sdg_dataset_quality(str(folder))
+    whats = " | ".join(f["what"] for f in result["expert_findings"])
+    assert "Class imbalance" in whats and "under 16 px" in whats and "Position bias" in whats
+    assert result["expert_findings"][0]["severity"] == "high"  # sorted: high first
+    assert result["verdict"].startswith("Passes NVIDIA's checklist, but fix this first")
+    assert result["per_class"]["car"]["instances"] == 300 and result["per_class"]["bike"]["instances"] == 1
+    assert result["box_centres_3x3"][0][0] == 300
+    assert all({"why", "fix"} <= set(f) for f in result["expert_findings"])
+
+
+def test_expert_near_duplicates_but_real_change_is_not_one():
+    same = Path(tempfile.mkdtemp())
+    for i in range(4):
+        _png(same / f"rgb_{i:04d}.png", 100, width=64, height=48)
+    result = sdg_coach.sdg_dataset_quality(str(same))
+    assert any("look almost the same" in f["what"] for f in result["expert_findings"])
+    # One small bright square on a uniform floor (like NVIDIA's 'assets drop' golden frames) is a real change.
+    from omniverse_scene_mcp import sdg_expert
+
+    floor = bytes([200, 150, 150, 255]) * (64 * 48)
+    moved = bytearray(floor)
+    for y in range(20, 26):
+        for x in range(30, 36):
+            moved[(y * 64 + x) * 4:(y * 64 + x) * 4 + 3] = bytes([20, 40, 200])
+    a = sdg_expert.thumbnail(64, 48, 4, floor)
+    b = sdg_expert.thumbnail(64, 48, 4, bytes(moved))
+    assert sdg_expert.frames_differ_by(a, b) > sdg_expert.NEAR_DUPLICATE_MAX_DIFF
+
+
+def test_design_plan_and_camera_band():
+    from omniverse_scene_mcp import sdg_expert
+
+    assert sdg_expert.sdg_design("teleport")["ok"] is False
+    plan = features.invoke("sdg_design", {"goal": "detection_2d", "object_size_m": 1.2, "resolution": [1280, 720]})
+    band = plan["camera_distance_m"]  # 50 mm / 20.955 mm USD camera fallbacks
+    assert abs(band["nearest"] - 4.77) < 0.02 and abs(band["farthest"] - 114.53) < 0.05
+    assert plan["rt_subframes"]["value"] == "4-8" and plan["track"] == "replicator"
+    people = sdg_expert.sdg_design("people", renderer="PathTracing", resolution=[512, 512])
+    assert people["track"] == "actor" and people["rt_subframes"]["value"] == "16-32"
+    assert any("DLSS" in line for line in people["render_advice"])
+
+
+def test_where_am_i_camera_coverage():
+    stage = _scene()
+    UsdGeom.Xformable(stage.GetPrimAtPath("/World/Cam")).AddTranslateOp().Set(Gf.Vec3d(0, 0, 10))
+    hidden = UsdGeom.Cube.Define(stage, "/World/Behind")
+    hidden.AddTranslateOp().Set(Gf.Vec3d(0, 0, 40))
+    UsdSemantics.LabelsAPI.Apply(hidden.GetPrim(), "class").CreateLabelsAttr(["ghost"])
+    result = sdg_coach.sdg_where_am_i(stage)
+    classes = result["camera_coverage"]["classes"]
+    assert classes["box"]["seen_by_cameras"] == ["/World/Cam"] and classes["box"]["approx_px_wide"] > 100
+    assert classes["ghost"]["seen_by_cameras"] == []
+    assert result["verdict"].startswith("Almost ready, but: No camera sees any 'ghost'")
+    stage.DefinePrim("/World/Characters/Worker", "SkelRoot")
+    stage.DefinePrim("/World/NavMesh", "Xform")
+    actor = sdg_coach.sdg_where_am_i(stage)
+    assert actor["track_guess"] == "actor" and all(f["severity"] == "info" for f in actor["expert_findings"])
+    assert not actor["verdict"].startswith("Almost ready")  # Actor SDG cameras come from the YAML

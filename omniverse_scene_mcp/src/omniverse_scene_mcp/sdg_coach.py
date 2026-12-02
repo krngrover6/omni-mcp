@@ -53,7 +53,9 @@ _REPLICATOR = [
                "randomization": "changing the set between photos (positions, colours, lights) so the network "
                                 "learns what matters, not one fixed look"},
      "do": ["Read the 9 steps of this map once (sdg_map with no step).",
-            "Decide: Replicator SDG (objects, e.g. boxes on a shelf) or Actor SDG (people walking, CCTV cameras)."],
+            "Decide: Replicator SDG (objects, e.g. boxes on a shelf) or Actor SDG (people walking, CCTV cameras).",
+            "Plan like an expert from your goal: sdg_design(goal='detection_2d', object_size_m=...) gives the "
+            "writer, what to randomize first, the camera distance band and a pilot-first plan."],
      "check": "none: this step is ideas only",
      "traps": ["SDG is not 'taking screenshots': without labels the answer sheets are empty."],
      "say_back": "In one sentence: what does an annotator do, and what does a writer do?"},
@@ -282,10 +284,11 @@ def sdg_map(track: str = "replicator", step: int | None = None, topic: str | Non
 # ------------------------------------------------------------------------------------------------ where am I
 
 
-def sdg_where_am_i(stage: Any, max_prims: int = 50000) -> dict[str, Any]:
+def sdg_where_am_i(stage: Any, max_prims: int = 50000, resolution_width: int = 1280) -> dict[str, Any]:
     """Read-only: check the open (or saved) scene against the SDG route and say which step you are at and what
     to do next: lights, units/up axis, cameras, semantic labels (new LabelsAPI vs old SemanticsAPI, unlabelled
-    geometry), Replicator graph / render products, randomization helpers, and for Actor SDG characters + NavMesh."""
+    geometry), Replicator graph / render products, and for Actor SDG characters + NavMesh. Expert part: which
+    camera sees each labelled class and about how many pixels wide it appears (at resolution_width)."""
     from pxr import Usd, UsdGeom, UsdLux
 
     try:
@@ -297,6 +300,7 @@ def sdg_where_am_i(stage: Any, max_prims: int = 50000) -> dict[str, Any]:
     lights, cameras, labelled, old_labels, gprims, unlabelled = [], [], {}, [], 0, []
     replicator, render_products, characters, navmesh = [], [], [], []
     tagged_paths: set[str] = set()
+    tagged_by_class: dict[str, list[str]] = {}
     scanned = 0
     for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies(Usd.PrimDefaultPredicate)):
         scanned += 1
@@ -327,6 +331,7 @@ def sdg_where_am_i(stage: Any, max_prims: int = 50000) -> dict[str, Any]:
             classes = UsdSemantics.LabelsAPI.Get(prim, "class").GetLabelsAttr().Get() or []
             for label in classes:
                 labelled[label] = labelled.get(label, 0) + 1
+                tagged_by_class.setdefault(label, []).append(path)
             tagged_paths.add(path)
         if prim.IsA(UsdGeom.Gprim) and not prim.IsInstanceProxy():
             gprims += 1
@@ -388,9 +393,25 @@ def sdg_where_am_i(stage: Any, max_prims: int = 50000) -> dict[str, Any]:
                    "with sdg_plan." if track == "replicator" else
                    "The scene has people, NavMesh, cameras, lights and labels: check the YAML with "
                    "sdg_actor_config_check, then run a short test.")
-    return {"ok": True, "read_only": True, "track_guess": track, "checks": steps, "verdict": verdict,
-            "scanned_prims": min(scanned, max_prims), "complete": complete,
-            "map": f"sdg_map(track='{track}') shows the whole route; step=N explains one step."}
+    result = {"ok": True, "read_only": True, "track_guess": track, "checks": steps, "verdict": verdict,
+              "scanned_prims": min(scanned, max_prims), "complete": complete,
+              "map": f"sdg_map(track='{track}') shows the whole route; step=N explains one step."}
+    if cameras and tagged_by_class:
+        from .sdg_expert import camera_coverage
+
+        coverage = camera_coverage(stage, cameras, tagged_by_class, resolution_width=resolution_width)
+        result["camera_coverage"] = coverage
+        if track == "actor":
+            # Actor SDG builds its own cameras from the YAML at run time (sensor groups), so the saved cameras
+            # don't decide what gets recorded: inform, never block (seen live on actor_sdg_warehouse.usd).
+            for finding in coverage["findings"]:
+                finding["severity"] = "info"
+                finding["fix"] += " (Actor SDG: the YAML's sensor groups create the recording cameras at run time.)"
+        result["expert_findings"] = coverage["findings"]
+        if not missing and any(f["severity"] == "high" for f in coverage["findings"]):
+            first = next(f for f in coverage["findings"] if f["severity"] == "high")
+            result["verdict"] = f"Almost ready, but: {first['what']} {first['fix']}"
+    return result
 
 
 # ------------------------------------------------------------------------------------------------ Actor SDG config
@@ -689,8 +710,10 @@ def _boxes(raw: bytes, descr: Any, count: int) -> list[dict[str, float]] | None:
     return rows
 
 
-def _rgb_mean(path: Path) -> float:
+def _rgb_stats(path: Path) -> tuple[float, tuple[float, ...]]:
+    """(mean brightness 0-255, grey thumbnail for the near-duplicate test) from one decode of the PNG."""
     from .colour_model import read_png
+    from .sdg_expert import thumbnail
 
     width, height, channels, pixels = read_png(path)
     step = max(1, (width * height) // 20000)  # sample about 20k pixels
@@ -699,7 +722,7 @@ def _rgb_mean(path: Path) -> float:
         base = i * channels
         total += pixels[base] + pixels[base + 1] + pixels[base + 2]
         n += 3
-    return total / max(n, 1)
+    return total / max(n, 1), thumbnail(width, height, channels, pixels)
 
 
 def sdg_dataset_quality(directory: str, sample_frames: int = 4) -> dict[str, Any]:
@@ -731,10 +754,11 @@ def sdg_dataset_quality(directory: str, sample_frames: int = 4) -> dict[str, Any
         findings.append("No rgb_NNNN.png files: the writer did not save photos (rgb=True?) or this is not the "
                         "writer's folder.")
     picks = [rgb[round(i * (len(rgb) - 1) / max(sample - 1, 1))] for i in range(min(sample, len(rgb)))] if rgb else []
-    means, digests = [], {}
+    means, digests, hashes = [], {}, {}
     for path in dict.fromkeys(picks):
         try:
-            mean = round(_rgb_mean(path), 1)
+            mean, hashes[path.name] = _rgb_stats(path)
+            mean = round(mean, 1)
         except (ValueError, OSError) as exc:
             checks.append({"frame": path.name, "rgb": f"unreadable: {exc}"[:200]})
             continue
@@ -796,9 +820,41 @@ def sdg_dataset_quality(directory: str, sample_frames: int = 4) -> dict[str, Any
     if uneven:
         findings.append(f"Output types have different frame counts {frame_counts}: a run stopped early or an "
                         "annotator started later.")
-    return {"ok": True, "read_only": True, "directory": str(root), "files_per_type": counts,
-            "rgb_frames": len(rgb), "sampled_rgb_means": means, "boxes_checked": total_boxes,
-            "bad_depth": bad_depth[:10], "classes_seen": classes, "findings": findings, "checks": checks,
-            "verdict": ("Passes NVIDIA's checklist on the sampled frames." if not findings and rgb
-                        else f"{len(findings)} problem(s): {findings[0]}" if findings else "No photos found."),
-            "also": "dataset_check verifies every file is complete and readable."}
+    # Expert part: what decides whether the data TRAINS well (sdg_expert.py).
+    from .sdg_expert import box_insights, frame_variety, png_size
+
+    tight = files.get("bounding_box_2d_tight.npy", [])
+    boxes_used = tight or files.get("bounding_box_2d_loose.npy", [])
+    label_kind = "bounding_box_2d_tight_labels.json" if tight else "bounding_box_2d_loose_labels.json"
+    label_map = {str(p.parent / p.name.replace("_labels", "").replace(".json", "")): p
+                 for p in files.get(label_kind, [])}
+
+    def read_boxes(path: Path) -> list[dict[str, Any]] | None:
+        parsed = _npy(path)
+        return None if not parsed else (_boxes(parsed[1], parsed[2], parsed[0][0] if parsed[0] else 0) or [])
+
+    insights = box_insights(boxes_used[:500], label_map, png_size(rgb[0]) if rgb else None, read_boxes) \
+        if boxes_used else None
+    order = {"high": 0, "medium": 1, "info": 2}
+    expert = sorted((insights["findings"] if insights else []) + frame_variety(hashes, means),
+                    key=lambda f: order[f["severity"]])
+    highs = [f for f in expert if f["severity"] == "high"]
+    if findings:
+        verdict = f"{len(findings)} problem(s): {findings[0]}"
+    elif not rgb:
+        verdict = "No photos found."
+    elif highs:
+        verdict = f"Passes NVIDIA's checklist, but fix this first: {highs[0]['what']} {highs[0]['fix']}"
+    else:
+        verdict = "Passes NVIDIA's checklist on the sampled frames" + (
+            "; expert notes below are improvements, not blockers." if expert else ".")
+    result = {"ok": True, "read_only": True, "directory": str(root), "files_per_type": counts,
+              "rgb_frames": len(rgb), "sampled_rgb_means": means, "boxes_checked": total_boxes,
+              "bad_depth": bad_depth[:10], "classes_seen": classes, "findings": findings, "checks": checks,
+              "expert_findings": expert, "verdict": verdict,
+              "also": "dataset_check verifies every file is complete and readable."}
+    if insights:
+        result["per_class"] = insights["classes"]
+        result["objects_per_frame"] = insights["objects_per_frame"]
+        result["box_centres_3x3"] = insights["image_grid_3x3"]
+    return result
