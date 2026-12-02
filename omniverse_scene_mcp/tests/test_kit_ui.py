@@ -48,6 +48,21 @@ def test_visible_prims_sees_only_what_is_in_front():
     assert result["camera_position_m"] == [0.0, 0.0, 5.0]
 
 
+def test_lights_and_helpers_are_listed_apart():
+    from pxr import UsdLux
+
+    stage = _view_stage()
+    big = UsdLux.RectLight.Define(stage, "/World/BigLight")
+    big.CreateWidthAttr(3000)
+    big.CreateHeightAttr(3000)
+    UsdLux.DomeLight.Define(stage, "/World/Sky")
+    UsdGeom.Cube.Define(stage, "/NavMesh/Area").CreateSizeAttr(4000)  # like Isaac's NavMesh volumes
+    result = kit_ui.viewport_visible_prims(stage, "/World/Cam")
+    assert {row["path"] for row in result["visible"]} == {"/World/InFront", "/World/Group/Ball"}
+    assert {row["path"] for row in result["lights_in_view"]} == {"/World/BigLight", "/World/Sky"}
+    assert result["helpers_in_view"] == 1 and result["helper_examples"] == ["/NavMesh/Area"]
+
+
 def test_visible_prims_wrong_camera_and_feature_registration():
     assert not kit_ui.viewport_visible_prims(_view_stage(), "/World/InFront")["ok"]
     result = features.invoke("viewport_visible_prims", {"camera_path": "/World/Cam"}, stage=_view_stage())

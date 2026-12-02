@@ -377,6 +377,8 @@ def viewport_visible_prims(stage: Any, camera_path: str, limit: int = 25, max_ch
     mpu = float(UsdGeom.GetStageMetersPerUnit(stage))
     cache = UsdGeom.BBoxCache(time_code, [UsdGeom.Tokens.default_, UsdGeom.Tokens.render], useExtentsHint=True)
     seen, checked, stack = [], 0, list(reversed(stage.GetPseudoRoot().GetChildren()))
+    lights: list[dict[str, Any]] = []
+    helpers: list[dict[str, Any]] = []
     while stack and checked < max_checked:
         current = stack.pop()
         checked += 1
@@ -391,8 +393,16 @@ def viewport_visible_prims(stage: Any, camera_path: str, limit: int = 25, max_ch
             continue
         if imageable.ComputePurpose() in (UsdGeom.Tokens.guide, UsdGeom.Tokens.proxy):
             continue
+        light = _is_light(current)
+        helper = not light and _is_helper(current)
         box = cache.ComputeWorldBound(current)
         aligned = box.ComputeAlignedRange()
+        if light or helper:
+            # Lights and helper volumes are not objects you see in the picture: list them apart, never descend.
+            if aligned.IsEmpty() or frustum.Intersects(box):  # dome/distant lights have no box: they light all
+                (lights if light else helpers).append(
+                    {"path": str(current.GetPath()), "type": current.GetTypeName() or "(none)"})
+            continue
         if aligned.IsEmpty():
             if current.IsA(UsdGeom.Boundable):
                 continue
@@ -416,8 +426,27 @@ def viewport_visible_prims(stage: Any, camera_path: str, limit: int = 25, max_ch
     return {"ok": True, "read_only": True, "camera": camera_path, "camera_position_m": [round(v * mpu, 3) for v in eye],
             "looking_toward": [round(v, 3) for v in direction], "visible_count": len(seen),
             "visible": seen[:max(1, min(int(limit), MAX_LIST))], "checked_prims": checked,
-            "complete": not stack,
-            "note": "Bounding boxes in the camera's view (not pixel-exact: something hidden behind a wall still counts)."}
+            "lights_in_view": lights[:20], "helpers_in_view": len(helpers),
+            "helper_examples": [row["path"] for row in helpers[:5]], "complete": not stack,
+            "note": "Bounding boxes in the camera's view (not pixel-exact: something hidden behind a wall still counts). "
+                    "Lights and helper volumes (NavMesh, physics/trigger volumes) are listed apart, not as objects."}
+
+
+def _is_light(prim: Any) -> bool:
+    from pxr import UsdLux
+
+    if prim.HasAPI(UsdLux.LightAPI):
+        return True
+    return any(prim.IsA(getattr(UsdLux, name)) for name in ("BoundableLightBase", "NonboundableLightBase")
+               if hasattr(UsdLux, name))
+
+
+def _is_helper(prim: Any) -> bool:
+    """Invisible-in-render helper shapes: NavMesh data and *Volume types other than UsdVol's real 'Volume'."""
+    type_name = prim.GetTypeName()
+    if type_name.endswith("Volume") and type_name != "Volume":
+        return True
+    return any("navmesh" in part.lower() for part in str(prim.GetPath()).split("/"))
 
 
 def viewport_view_info(limit: int = 25) -> dict[str, Any]:
