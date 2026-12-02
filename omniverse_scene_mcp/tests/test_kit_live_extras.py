@@ -527,3 +527,16 @@ def test_timeline_errors_are_reported_not_raised():
     with _fake_kit(omni_timeline=_timeline_module(Broken())):
         result = extras.simulation_play()
         assert result["ok"] is False and "boom" in result["message"]
+
+
+def test_capture_status_says_how_to_unstick_a_capture_the_app_never_drew():
+    if _IN_KIT:
+        return
+    viewport = FakeViewport()
+    with tempfile.TemporaryDirectory() as tmp, _fake_kit(omni_kit_viewport_utility=_utility(viewport)):
+        result = extras.capture_viewport(tmp)
+        assert "stalled" not in extras.capture_status(result["path"])
+        extras._PENDING[os.path.normcase(result["path"])]["scheduled"] -= 10  # as if 10 s went by without a frame
+        status = extras.capture_status(result["path"])
+        assert status["stalled"] is True and "click once inside the Viewport" in status["note"], status
+        assert status["waited_seconds"] >= 10

@@ -49,6 +49,7 @@ MAX_STEP_FRAMES = 600
 MAX_CAPTURE_SIDE = 16384
 _DEFAULT_FPS = 60.0
 _SETTLE_SECONDS = 0.25  # a capture file unchanged for this long (and non-empty) counts as written
+_STALL_SECONDS = 3.0  # no file this long after scheduling: the app is probably not redrawing
 _MAX_PENDING = 64
 _NOT_KIT = "Kit not available"
 _STATE_NOTE = (
@@ -164,7 +165,8 @@ def _schedule(utility: Any, viewport: Any, path: str) -> tuple[Any, str]:
 def _remember(path: str, capture: Any, requested: tuple[int, int] | None) -> None:
     while len(_PENDING) >= _MAX_PENDING:
         _PENDING.pop(next(iter(_PENDING)))
-    _PENDING[os.path.normcase(path)] = {"capture": capture, "requested": requested, "resized": None}
+    _PENDING[os.path.normcase(path)] = {"capture": capture, "requested": requested, "resized": None,
+                                        "scheduled": time.time()}
 
 
 def capture_viewport(output_dir: Any = None, *, width: int | None = None, height: int | None = None) -> dict[str, Any]:
@@ -289,7 +291,19 @@ def capture_status(path: Any) -> dict[str, Any]:
     if record is None:
         result["note"] = "Not a capture started by this bridge session; readiness is judged from the file alone."
     elif not ready:
-        result["note"] = "Not written yet; Kit saves it after the next rendered frame or two. Check again shortly."
+        waited = time.time() - float(record.get("scheduled") or time.time())
+        result["waited_seconds"] = round(waited, 1)
+        if size == 0 and waited >= _STALL_SECONDS and done is not True:
+            # Seen live 2026-11-26: nothing was written while Composer was not redrawing (minimized or in the
+            # background); Kit only saves the PNG after it renders a new frame.
+            result["stalled"] = True
+            result["note"] = (
+                f"Still no file after {waited:.0f} s: the app is probably not drawing new frames (minimized, behind "
+                "other windows, or idle). Bring it to the front and click once inside the Viewport (or move the "
+                "mouse over it), then check again; the capture finishes on the next frame."
+            )
+        else:
+            result["note"] = "Not written yet; Kit saves it after the next rendered frame or two. Check again shortly."
     elif record["requested"]:
         if record["resized"] is None:
             record["resized"], problem = _resize(text, record["requested"])

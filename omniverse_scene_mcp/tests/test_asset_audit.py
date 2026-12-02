@@ -50,6 +50,28 @@ def test_kind_check_finds_models_under_non_group_parents():
     Usd.ModelAPI(world).SetKind("group")
     Usd.ModelAPI(line).SetKind("assembly")
     assert a.kind_check(stage)["broken_models"] == 0
+    assert a.kind_check(stage)["other_file_warning"] is None
+
+
+def test_kind_check_warns_when_the_fix_would_land_inside_a_payloaded_file():
+    with tempfile.TemporaryDirectory() as tmp:
+        asset_path = str(Path(tmp) / "DRS40L.usda")
+        asset = Usd.Stage.CreateNew(asset_path)
+        root = UsdGeom.Xform.Define(asset, "/Robot").GetPrim()
+        UsdGeom.Xform.Define(asset, "/Robot/Base/Arm")
+        Usd.ModelAPI(asset.GetPrimAtPath("/Robot/Base/Arm")).SetKind("component")
+        asset.SetDefaultPrim(root)
+        asset.GetRootLayer().Save()
+        stage = Usd.Stage.CreateInMemory()
+        world = UsdGeom.Xform.Define(stage, "/World").GetPrim()
+        Usd.ModelAPI(world).SetKind("assembly")
+        UsdGeom.Xform.Define(stage, "/World/Robot").GetPrim().GetPayloads().AddPayload(asset_path)
+        result = a.kind_check(stage)
+        fixes = {f["path"]: f for f in result["fix_plan"]}
+        assert fixes["/World/Robot"]["inside_another_file"] is False  # defined in the scene's own file
+        fix = fixes["/World/Robot/Base"]
+        assert fix["inside_another_file"] is True and fix["defined_in"] == "DRS40L.usda", fix
+        assert "DRS40L.usda x1" in result["other_file_warning"] and "fix spec" in result["other_file_warning"]
 
 
 def test_material_audit_counts_users_defining_file_and_unbound_geometry():
@@ -157,3 +179,42 @@ def test_units_check_finds_the_mm_labelled_metres_trap_and_missing_resolve():
         assert a.units_check(stage, prim="/World/Good")["assets_checked"] == 1
         assert not a.units_check(stage, prim="/World/Nope")["ok"]
     assert not features.FEATURES["units_check"].mutates
+
+
+def test_units_check_accepts_the_users_manual_fix_of_a_wrong_label():
+    with tempfile.TemporaryDirectory() as tmp:
+        wrong = _machine(tmp, 1.0, 2000)  # mm numbers labelled metres
+        stage = Usd.Stage.CreateInMemory()
+        UsdGeom.SetStageUpAxis(stage, "Z")
+        UsdGeom.SetStageMetersPerUnit(stage, 0.001)  # the course's mm stage
+        _place(stage, "/World/Fixed", wrong, scale=1.0)  # Composer wrote 1000; the user set 1: 2 m
+        _place(stage, "/World/Bad", wrong, scale=7.0)    # 14 m: not the label's scale, but no clean fix either
+        result = a.units_check(stage)
+        rows = {row["prim"]: row for row in result["assets"]}
+        fixed = rows["/World/Fixed"]
+        assert fixed["problems"] == [] and fixed["notes"][0].startswith("OK: you scaled x1"), fixed
+        assert abs(fixed["real_size_m"] - 2.0) < 1e-6 and result["manual_label_fixes"] == 1
+        # A believable size with a label scale that would ALSO be believable is still a mismatch worth naming.
+        assert rows["/World/Bad"]["problems"], rows["/World/Bad"]
+
+
+def test_inventory_csv_uses_the_separator_excel_really_splits_on():
+    assert a.excel_separator(",", ".") == ","
+    assert a.excel_separator(";", ",") == ";"
+    assert a.excel_separator(",", ",") == ";"  # this laptop: en-DE with both set to ','
+    assert a.excel_separator("", ".") is None
+    assert a._csv_delimiter("tab")[0] == "\t" and a._csv_delimiter(";")[0] == ";"
+    try:
+        a._csv_delimiter("x")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a bad delimiter must be refused")
+    stage = Usd.Stage.CreateInMemory()
+    stage.DefinePrim("/World/M").CreateAttribute("Unique_ID", Sdf.ValueTypeNames.String).Set("105001")
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "inv.csv"
+        assert a.asset_inventory_export(stage, csv_path=str(out), dry_run=False, delimiter=";")["ok"]
+        raw = out.read_bytes()
+        assert raw.startswith(b"\xef\xbb\xbf") and b"Name;Path;Type" in raw  # BOM + Excel-ready columns
+    assert a.asset_inventory_export(stage, delimiter="x")["ok"] is False

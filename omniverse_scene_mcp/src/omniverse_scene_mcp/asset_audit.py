@@ -166,6 +166,19 @@ def kind_check(stage: Any) -> dict[str, Any]:
                                   "assembly prims (" + ", ".join(f"{c['path']} is {c['kind'] or 'no kind'}"
                                                                  for c in chain[:3]) + ")."})
     fixes = [{"path": path, "current_kind": kind or None, "set_kind": "group"} for path, kind in sorted(needs_group.items())]
+    # Seen live 2026-11-27: Asset Validator's "Fix Selected" wrote the kinds INTO the payloaded DRS40L.usd (another
+    # file than the one being edited). Name, per fix, the file that defines the prim, so the trap is visible first.
+    own_layers = set(stage.GetLayerStack(includeSessionLayers=False))
+    inside: dict[str, int] = Counter()
+    for fix in fixes[:100]:
+        prim = stage.GetPrimAtPath(fix["path"])
+        defining = next((spec.layer for spec in prim.GetPrimStack() if spec.specifier == Sdf.SpecifierDef), None)
+        if defining is None:
+            continue
+        fix["defined_in"] = defining.GetDisplayName()
+        fix["inside_another_file"] = defining not in own_layers
+        if fix["inside_another_file"]:
+            inside[fix["defined_in"]] += 1
     # The same fix as Asset Validator's KindChecker "Fix Selected", ready for scene_build_from_spec (preview, one undo,
     # checked after). Kinds on prims inside a referenced asset become overs in the authoring layer: the asset file
     # stays as it is.
@@ -175,6 +188,12 @@ def kind_check(stage: Any) -> dict[str, Any]:
             "next_step": ("Give the listed ancestors kind group (assembly for a whole line or cell), e.g. with "
                           "scene_build_from_spec: {\"path\": ..., \"kind\": \"group\"}, or Asset Validator > KindChecker > "
                           "Fix Selected." if broken else "The kind hierarchy is valid: every model kind is a real model."),
+            "other_file_warning": (
+                f"{sum(inside.values())} of these prims are defined inside another file "
+                f"({', '.join(f'{name} x{count}' for name, count in inside.most_common(3))}). Asset Validator's "
+                "'Fix Selected' may write the kinds INTO that file (seen with DRS40L.usd). To keep it untouched, use "
+                "this result's fix spec with scene_build_from_spec: it writes overs in YOUR authoring layer only."
+            ) if inside else None,
             "note": "subcomponent is not a model kind, so it is never reported (as the course explains)."}
 
 
@@ -380,12 +399,56 @@ def _category(name: str) -> str:
     return "Other"
 
 
+def windows_list_separator() -> str | None:
+    """The list separator Excel uses on this Windows account (Control Panel > Region: ';' in German/European setups),
+    or None off Windows / when unreadable."""
+    try:
+        import winreg  # Windows only
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\International") as key:
+            value = str(winreg.QueryValueEx(key, "sList")[0])
+            try:
+                decimal = str(winreg.QueryValueEx(key, "sDecimal")[0])
+            except OSError:
+                decimal = "."
+    except Exception:  # noqa: BLE001 - not Windows, or no such value
+        return None
+    return excel_separator(value, decimal)
+
+
+def excel_separator(list_sep: str, decimal_sep: str) -> str | None:
+    """The column separator Excel really splits a .csv on. Seen on this laptop (en-DE, 2026-12-02): list and decimal
+    separator are BOTH ',' and Excel then expects ';', so a ',' file opened in one column."""
+    if len(list_sep) != 1:
+        return None
+    return ";" if list_sep == decimal_sep == "," else list_sep
+
+
+def _csv_delimiter(delimiter: Any) -> tuple[str, str]:
+    """(delimiter, why) for 'auto' (Excel's list separator on this PC, else ','), ',', ';' or 'tab'."""
+    if delimiter in (None, "auto"):
+        found = windows_list_separator()
+        if found:
+            return found, f"'{found}' = this PC's Windows list separator, so Excel opens it in columns"
+        return ",", "',' (no Windows list separator found)"
+    if delimiter in ("tab", "\t"):
+        return "\t", "tab"
+    if delimiter in (",", ";", "|"):
+        return str(delimiter), f"'{delimiter}' as asked"
+    raise ValueError("delimiter must be 'auto', ',', ';', '|' or 'tab'")
+
+
 def asset_inventory_export(stage: Any, attributes: Any = None, csv_path: Any = None, include_instances: Any = True,
-                           dry_run: Any = True) -> dict[str, Any]:
+                           dry_run: Any = True, delimiter: Any = "auto") -> dict[str, Any]:
     """The digital-twin inventory: every prim carrying one of the tag attributes (default Unique_ID, ProductionLine_ID,
     Capacity_UnitsPerHour) with Name, Path, Type, Kind and Category, as rows (dry_run=True, default) or written to
     csv_path (dry_run=False). Unlike a plain stage.Traverse() it also looks inside instances, and it reports how many
-    payloads are unloaded (their tags cannot be seen until loaded)."""
+    payloads are unloaded (their tags cannot be seen until loaded). delimiter='auto' (default) uses this PC's Excel
+    list separator (';' on many European PCs), so the file opens in columns; the file is UTF-8 with a BOM for Excel."""
+    try:
+        sep, sep_why = _csv_delimiter(delimiter)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
     tags = list(attributes) if isinstance(attributes, list) and all(isinstance(a, str) for a in attributes) \
         else list(DEFAULT_TAGS)
     predicate = Usd.TraverseInstanceProxies() if include_instances is not False else Usd.PrimDefaultPredicate
@@ -409,11 +472,11 @@ def asset_inventory_export(stage: Any, attributes: Any = None, csv_path: Any = N
                 if p.HasAuthoredPayloads() and not p.IsLoaded()]
     columns = ["Name", "Path", "Type", "Kind", "Category", "InInstance"] + [t for t in tags if any(t in r for r in rows)]
     buffer = io.StringIO()
-    writer = csv.DictWriter(buffer, fieldnames=columns, extrasaction="ignore")
+    writer = csv.DictWriter(buffer, fieldnames=columns, extrasaction="ignore", delimiter=sep)
     writer.writeheader()
     for row in rows:
         writer.writerow(row)
-    result = {"ok": True, "rows": len(rows), "columns": columns, "preview": rows[:25],
+    result = {"ok": True, "rows": len(rows), "columns": columns, "preview": rows[:25], "delimiter": sep_why,
               "by_category": dict(Counter(r["Category"] for r in rows)),
               "inside_instances": sum(1 for r in rows if r["InInstance"]),
               "unloaded_payloads": len(unloaded), "unloaded_examples": unloaded[:5],
@@ -431,7 +494,7 @@ def asset_inventory_export(stage: Any, attributes: Any = None, csv_path: Any = N
         return {"ok": False, "error": f"Folder does not exist: {target.parent}"}
     if target.exists():
         return {"ok": False, "error": f"{target} already exists: choose a new file name (nothing is overwritten)"}
-    target.write_text(buffer.getvalue(), encoding="utf-8", newline="")
+    target.write_text(buffer.getvalue(), encoding="utf-8-sig", newline="")  # BOM: Excel reads UTF-8 names right
     result.update({"dry_run": False, "written": str(target)})
     return result
 
@@ -507,8 +570,21 @@ def units_check(stage: Any, prim: Any = None) -> dict[str, Any]:
         expected_rotate = 0.0 if asset_up == stage_up else (-90.0 if asset_up == "Z" else 90.0)
         box = cache.ComputeWorldBound(item).ComputeAlignedRange()
         real = None if box.IsEmpty() else max(box.GetSize()) * stage_mpu
-        problems = []
-        if abs(factor - expected) > 1e-6 * max(1.0, expected):
+        problems, notes = [], []
+        mismatch = abs(factor - expected) > 1e-6 * max(1.0, expected)
+        # Seen live 2026-11-27: N_01..N_07 are labelled metres but hold mm numbers; the user set unitsResolve to 1
+        # and every machine became 1.9-2.3 m. That is a correct MANUAL fix of a wrong label, not a problem: the size
+        # is believable now and the label's own scale would make it unbelievable.
+        label_scale_size = None if real is None or not factor else real * expected / factor
+        # The override must equal a real unit's scale (mm, cm, m, ...), i.e. it re-labels the asset cleanly.
+        unit_scale = any(abs(factor * stage_mpu - mpu) <= 1e-9 * max(mpu, 1e-12) for mpu in _UNIT_NAMES)
+        manual_fix = (mismatch and unit_scale and scale is not None and real is not None and 0.05 <= real <= 200
+                      and label_scale_size is not None and not 0.005 <= label_scale_size <= 500)
+        if manual_fix:
+            notes.append(f"OK: you scaled x{factor:g} instead of the label's x{expected:g} and the asset is now "
+                         f"{real:,.4g} m, a believable size (the label's scale would make it {label_scale_size:,.4g} m). "
+                         f"The asset's label ({_unit_name(asset_mpu)}) is wrong; your override fixes it here.")
+        elif mismatch:
             problems.append(f"scaled x{factor:g} but the labels need x{expected:g} ({_unit_name(asset_mpu)} -> "
                             f"{_unit_name(stage_mpu)})" + ("" if scale is not None else ": no unitsResolve scale yet"))
         if abs(rotate - expected_rotate) > 1e-6:
@@ -525,16 +601,19 @@ def units_check(stage: Any, prim: Any = None) -> dict[str, Any]:
             for option in likely:
                 option["fix_scale"] = round(option["metersPerUnit"] / stage_mpu, 9)
         counts["with_problems" if problems else "ok"] += 1
+        if manual_fix:
+            counts["manual_label_fixes"] += 1
         if len(rows) < 50:
             rows.append({"prim": str(item.GetPath()), "asset": Path(layer.realPath or layer.identifier).name,
                          "asset_units": _unit_name(asset_mpu), "asset_up": asset_up,
                          "units_resolve_scale": factor if scale is not None else None,
                          "units_resolve_rotateX": rotate if rotate_attr and rotate_attr.HasAuthoredValue() else None,
                          "expected_scale": expected, "real_size_m": None if real is None else round(real, 4),
-                         "likely_label": likely[:2], "problems": problems})
+                         "likely_label": likely[:2], "problems": problems, "notes": notes})
     worst = next((row for row in rows if row["problems"]), None)
     return {"ok": True, "read_only": True, "stage_units": _unit_name(stage_mpu), "stage_up": stage_up,
             "assets_checked": counts["ok"] + counts["with_problems"], "with_problems": counts["with_problems"],
+            "manual_label_fixes": counts["manual_label_fixes"],
             "assets": rows, "rows_truncated": counts["ok"] + counts["with_problems"] > len(rows),
             "next_step": (f"{worst['prim']}: {worst['problems'][0]}. If the label is wrong, fix the ASSET (its "
                           "metersPerUnit) or override the scale on this prim; then re-run units_check."

@@ -59,6 +59,9 @@ from .runtime import (
     build_progress_store,
     build_router,
     exam_dashboard_result,
+    install_failover,
+    remember_scene_target,
+    restore_scene_target,
     scene_targets,
     switch_scene_target,
 )
@@ -636,6 +639,14 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
         mock_store=mock_store,
         docs_knowledge=docs_knowledge,
     )
+    # Reconnect to the app that is really open (the one picked last wins), so a restart never silently points the
+    # scene tools at a closed app. Never raises; the report shows in router_scene_targets / router_doctor.
+    try:
+        startup_target = restore_scene_target(router._scene)
+    except Exception as exc:  # noqa: BLE001 - start-up must never fail on this
+        startup_target = {"checked": False, "switched": False, "reason": f"{type(exc).__name__}: {exc}"}
+    # And later: the first scene call that finds its app closed moves to the app that is open (install_failover).
+    install_failover(router._scene)
 
     def _open_mock_ids() -> set[str]:
         """Question ids of the open mock (empty when none, or when the mock file cannot be read)."""
@@ -690,7 +701,9 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
     def router_scene_targets() -> dict:
         """Read-only: the scene apps the router can talk to (isaac on 9911, composer on 9910, the in-memory fake
         scene), which one is active now, and how to switch. Nothing is probed or changed."""
-        return _scene_targets_view(router)
+        view = _scene_targets_view(router)
+        view["at_startup"] = startup_target
+        return view
 
     @app.tool(name="router_set_scene_target")
     def router_set_scene_target(target: str, force: bool = False) -> dict:
@@ -700,6 +713,9 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
         file changes; the result reports the new bridge's capabilities."""
         result = switch_scene_target(router._scene, target, force=force)
         result["targets"] = _scene_targets_view(router)["targets"]
+        if result.get("ok") and not result.get("dry_run"):
+            result["remembered"] = remember_scene_target(str(result.get("target")))
+            install_failover(router._scene)
         if result.get("ok"):
             current = result.get("current") or {}
             where = current.get("endpoint") or "the in-memory fake scene"
@@ -773,9 +789,31 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
         return router.scene_summary()
 
     @app.tool(name="scene_select")
-    def scene_select(paths: Sequence[str]) -> dict:
-        """Select one or more prim paths in the active scene."""
-        return router._scene.set_selection(list(paths))
+    def scene_select(paths: Sequence[str] | None = None, name_contains: str | None = None,
+                     type_name: str | None = None, under: str | None = None, limit: int = 500) -> dict:
+        """Select prims in the active scene: exact `paths`, OR by filter: name_contains (text in the prim's own name),
+        type_name (e.g. 'Xform', 'Mesh'; exact, any case) and/or under (only inside this prim). Example: the 56 fences
+        without their Mesh rows = scene_select(name_contains='MetalFencing', type_name='Xform'). Selection only:
+        nothing in the scene changes. At most `limit` prims (default 500)."""
+        if paths:
+            return router._scene.set_selection(list(paths))
+        if not (name_contains or type_name or under):
+            return _error("Give paths, or at least one filter: name_contains, type_name or under")
+        found = router._scene.find_prims((name_contains or "").strip(), scope_path=under or None)
+        wanted_type = (type_name or "").strip().lower()
+        text = (name_contains or "").strip().lower()
+        picked = [p["path"] for p in found["prims"]
+                  if (not wanted_type or str(p.get("type_name") or "").lower() == wanted_type)
+                  and (not text or text in p["path"].rsplit("/", 1)[-1].lower())]
+        capped = max(1, min(int(limit), 5000))
+        if not picked:
+            return {"ok": False, "selected": 0, "message": "No prim matches those filters; nothing was selected.",
+                    "matched_before_type_filter": found["count"]}
+        result = router._scene.set_selection(picked[:capped])
+        if isinstance(result, dict):
+            result = {**result, "selected": min(len(picked), capped), "matched": len(picked),
+                      "truncated": len(picked) > capped, "examples": picked[:5]}
+        return result
 
     @app.tool(name="scene_inspect")
     def scene_inspect(path: str) -> dict:

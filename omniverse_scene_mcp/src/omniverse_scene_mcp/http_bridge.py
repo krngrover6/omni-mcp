@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import asdict
-from typing import Any
+from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -47,8 +47,15 @@ class BridgeForbiddenError(ValueError):
 class HttpSceneBridge:
     """Bridge that talks to a live Composer-side scene control endpoint."""
 
+    # RPC methods that only read: after an automatic switch to the open app they are simply run again there.
+    READ_ONLY_RPC = frozenset({"ping", "snapshot", "children", "find", "inspect", "selection", "variants", "timeline",
+                               "capabilities", "insight", "health"})
+
     def __init__(self, endpoint: str) -> None:
         self.endpoint = endpoint.rstrip("/")
+        # Set by runtime.install_failover: called with the dead endpoint when the app refused the connection; returns
+        # the endpoint of another app that answers (and has switched this bridge to it), or None.
+        self.failover: Callable[[str], str | None] | None = None
 
     def ping(self) -> str:
         response = self._rpc("ping")
@@ -584,7 +591,28 @@ class HttpSceneBridge:
                 raise BridgeForbiddenError(self._forbidden_result(method, body)) from None
             raise ValueError(f"Scene bridge HTTP error {exc.code}: {body or exc.reason}") from exc
         except URLError as exc:
-            raise ValueError(f"Scene bridge endpoint is unavailable at {self.endpoint}: {exc.reason}") from exc
+            dead = self.endpoint
+            # Only a REFUSED connection is safe to act on: the app never received the request (a timeout might have).
+            refused = isinstance(exc.reason, ConnectionRefusedError) or getattr(exc.reason, "errno", None) in (
+                10061, 111)
+            switched = None
+            if refused and callable(self.failover):
+                try:
+                    switched = self.failover(dead)
+                except Exception:  # noqa: BLE001 - failover is a convenience; the original error still explains it
+                    switched = None
+            if switched and switched != dead:
+                if method in self.READ_ONLY_RPC:
+                    saved, self.failover = self.failover, None  # one retry only: never bounce between apps
+                    try:
+                        return self._rpc(method, params, timeout)
+                    finally:
+                        self.failover = saved
+                raise ValueError(
+                    f"The app at {dead} is closed, so the scene tools switched to the open app at {switched}. Nothing "
+                    f"was changed: run the same call again to apply '{method}' there (check it is the scene you want)."
+                ) from exc
+            raise ValueError(f"Scene bridge endpoint is unavailable at {dead}: {exc.reason}") from exc
 
         result = json.loads(data)
         if not result.get("ok", False):

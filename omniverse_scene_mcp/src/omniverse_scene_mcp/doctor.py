@@ -156,7 +156,42 @@ def last_reload(workspace: Path, key: str) -> dict[str, Any] | None:
         finished = datetime.strptime(str(data.get("finished")), "%Y-%m-%d %H:%M:%S").timestamp()
     except (OSError, ValueError, TypeError):
         return None
-    return {"status": data.get("status"), "rpc_version": data.get("rpc_version"), "finished": finished}
+    modules = data.get("modules") if isinstance(data.get("modules"), dict) else {}
+    return {"status": data.get("status"), "rpc_version": data.get("rpc_version"), "finished": finished,
+            "modules_ok": modules.get("ok"), "modules_plain": modules.get("plain")}
+
+
+WATCHDOG_LINK = "Omniverse Router Watchdog.lnk"
+
+
+def watchdog_state(workspace: Path, startup_dir: str | Path | None = None) -> dict[str, Any]:
+    """Read-only: is the router watchdog set up (Startup shortcut) and what did its log say last?
+
+    status: 'not_installed', 'gave_up' (it stopped after too many crashes), 'restarting' (its last line says it is
+    starting the router), or 'watching'. Reads only the shortcut's existence and the log's last lines.
+    """
+    if startup_dir is None:
+        appdata = os.environ.get("APPDATA", "")
+        startup_dir = Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" if appdata else None
+    installed = bool(startup_dir) and (Path(startup_dir) / WATCHDOG_LINK).exists()
+    last = ""
+    try:
+        with open(workspace / "isaacsim-study" / "router-watchdog.log", "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - 2000))
+            lines = [ln for ln in handle.read().decode("utf-8", "replace").splitlines() if ln.strip()]
+            last = lines[-1].strip() if lines else ""
+    except OSError:
+        pass
+    if not installed:
+        status = "not_installed"
+    elif "stopping the watchdog" in last:
+        status = "gave_up"
+    elif "restarting it" in last or "starting it once" in last:
+        status = "restarting"
+    else:
+        status = "watching"
+    return {"installed": installed, "status": status, "last_log_line": last[:200] or None}
 
 
 def _epoch(iso: Any) -> float | None:
@@ -190,6 +225,7 @@ def diagnose(
     reloads: Callable[[Path, str], dict[str, Any] | None] | None = None,
     logs: Callable[[str], dict[str, Any] | None] | None = None,
     inside_router: bool = False,
+    watchdog: Callable[[Path], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Read-only diagnosis. All collectors can be injected (tests); by default they read this machine."""
     root = Path(workspace) if workspace else Path(__file__).resolve().parents[3]
@@ -211,9 +247,27 @@ def diagnose(
     except (OSError, ValueError):
         recorded = None
     report: dict[str, Any] | None = None
+    try:
+        if watchdog is not None:
+            guard = watchdog(root)
+        elif ports is None:  # a real run reads this machine; injected (test) runs never see the real Startup folder
+            guard = watchdog_state(root)
+        else:
+            guard = {"installed": False, "status": "not_installed", "last_log_line": None}
+    except Exception:  # noqa: BLE001 - the watchdog view is extra
+        guard = {"installed": False, "status": "unknown", "last_log_line": None}
     if not owners:
         router.update(status="offline", plain="The router is not running, so no AI client can reach the scene tools.")
-        steps.append("Start the router: run start-isaac-mcp.ps1 (or start Isaac Sim with its shortcut, which starts it).")
+        if guard.get("status") in ("watching", "restarting"):
+            router["plain"] += " The watchdog is set up and restarts it within about a minute."
+            steps.append("Wait one minute (the watchdog restarts the router), then reconnect: /mcp in Claude Code. "
+                         "Still down after 2 minutes? Run start-isaac-mcp.ps1.")
+        elif guard.get("status") == "gave_up":
+            router["plain"] += " The watchdog gave up: the router crashed 4 times within an hour."
+            steps.append("The router keeps crashing: open isaacsim-study/router.stderr.log (last lines) and ask Claude "
+                         "to explain them, then run start-isaac-mcp.ps1.")
+        else:
+            steps.append("Start the router: run start-isaac-mcp.ps1 (or start Isaac Sim with its shortcut, which starts it).")
     else:
         owner = owners[0]
         proc = info.get(owner, {})
@@ -296,6 +350,13 @@ def diagnose(
                             f"after it was last loaded ({_when(loaded)}: app start or reload), so new tools are missing.")
             else:
                 part.update(status="healthy", plain=f"The {app['app']} bridge answers (version {version}).")
+            app_started = _epoch(info.get(owner, {}).get("started"))
+            reload_newer = bool(last and (not app_started or last["finished"] > app_started))
+            if part["status"] == "healthy" and reload_newer and last.get("modules_ok") is False:
+                part.update(status="needs_app_restart", plain=f"The {app['app']} bridge answers, but its last reload "
+                            f"left old code in use: {last.get('modules_plain')}")
+                steps.append(f"Close {app['app']} (save your scene first if you want to keep it) and open it again "
+                             "with its study shortcut: the last reload did not refresh every module.")
             if part["status"] == "needs_reload":
                 steps.append(f"In {app['app']}: Window > Script Editor > File > Open {app['reload']} > Run "
                              "(reloads the bridge; your scene is not changed).")
@@ -325,6 +386,14 @@ def diagnose(
     if open_ports.get(STOCK_PORT):
         parts.append({"part": "stock_server", "port": STOCK_PORT, "status": "info",
                       "plain": "The stock live_scene_control server is also running on 9909; it is normally stopped."})
+    guard_plain = {
+        "watching": "The router watchdog is set up: it restarts a dead router within about a minute.",
+        "restarting": "The router watchdog is restarting the router right now.",
+        "gave_up": "The router watchdog stopped after 4 crashes in an hour; it starts again at your next login.",
+        "not_installed": "No router watchdog: a dead router stays down until you start it.",
+    }.get(str(guard.get("status")), "The router watchdog state is unknown.")
+    parts.append({"part": "watchdog", "status": guard.get("status"), "plain": guard_plain,
+                  "last_log_line": guard.get("last_log_line")})
     parts.append({"part": "bowerbot", "port": BOWERBOT_PORT, "status": "running" if open_ports.get(BOWERBOT_PORT) else "optional",
                   "plain": "Optional knowledge server; built-in lessons are used when it is off."})
 
@@ -349,10 +418,12 @@ def diagnose(
         for key in ("plain", "warning"):
             if isinstance(part.get(key), str):
                 part[key] = redact(part[key])
+    ordered = list(dict.fromkeys(steps))
     return {
         "ok": True,
         "verdict": verdict,
         "headline": headline,
+        "do_this_now": ordered[0] if ordered else "Nothing: you are ready to go.",
         "parts": parts,
         "next_steps": list(dict.fromkeys(steps)),
         "source_code_changed": _when(changed) if isinstance(changed, float) else None,
@@ -364,12 +435,14 @@ def diagnose(
 
 def render_text(result: dict[str, Any]) -> str:
     """The diagnosis as short plain text for a terminal."""
-    marks = {"healthy": "OK ", "running": "OK ", "offline": "-- ", "optional": "-- ", "info": " i "}
-    lines = [result["headline"], ""]
+    marks = {"healthy": "OK ", "running": "OK ", "watching": "OK ", "offline": "-- ", "optional": "-- ",
+             "not_installed": "-- ", "info": " i "}
+    lines = [result["headline"], f"Do this now: {result.get('do_this_now', '')}", ""]
     for part in result["parts"]:
         mark = marks.get(part["status"], "!! ")
         name = part.get("app") or part["part"].replace("_", " ")
-        lines.append(f"{mark} {name} (port {part['port']}): {part['plain']}")
+        where = f" (port {part['port']})" if "port" in part else ""
+        lines.append(f"{mark} {name}{where}: {part['plain']}")
         if part.get("warning"):
             lines.append(f"     note: {part['warning']}")
     if result["next_steps"]:

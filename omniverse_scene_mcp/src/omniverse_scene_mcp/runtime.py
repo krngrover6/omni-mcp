@@ -255,6 +255,144 @@ def switch_scene_target(
     return result
 
 
+SCENE_TARGET_FILE_ENV = "OMNIVERSE_SCENE_TARGET_FILE"
+SCENE_TARGET_FILE_NAME = "last_scene_target.json"
+_RESTORABLE_MODES = {"http_env", "http_autodetect", "fake_fallback"}
+
+
+def scene_target_memory_path(environ: Mapping[str, str] | None = None) -> Path | None:
+    """Where the last app picked with router_set_scene_target is remembered.
+
+    $OMNIVERSE_SCENE_TARGET_FILE when set; None under the test switch (nothing is read or written); otherwise
+    <workspace>/isaacsim-study/last_scene_target.json, next to router.pid.
+    """
+    env = os.environ if environ is None else environ
+    override = env.get(SCENE_TARGET_FILE_ENV, "").strip()
+    if override:
+        return Path(override).expanduser()
+    if is_test_mode(env):
+        return None
+    return exam_workspace_root() / "isaacsim-study" / SCENE_TARGET_FILE_NAME
+
+
+def remember_scene_target(name: str, environ: Mapping[str, str] | None = None) -> bool:
+    """Save 'isaac' or 'composer' as the app to reconnect to after a router restart. Never raises."""
+    path = scene_target_memory_path(environ)
+    if path is None or name not in SCENE_TARGET_ENV:
+        return False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"target": name}) + "\n", encoding="utf-8")
+    except OSError:
+        return False
+    return True
+
+
+def remembered_scene_target(environ: Mapping[str, str] | None = None) -> str | None:
+    """The remembered app name ('isaac' / 'composer'), or None when nothing valid is saved."""
+    path = scene_target_memory_path(environ)
+    if path is None:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    name = data.get("target") if isinstance(data, dict) else None
+    return name if name in SCENE_TARGET_ENV else None
+
+
+def restore_scene_target(
+    service: SceneMCPService,
+    environ: Mapping[str, str] | None = None,
+    probe: Callable[[str, float], Any] | None = None,
+    bridge_factory: Callable[[str], Any] | None = None,
+) -> dict[str, Any]:
+    """At router start: reconnect to the app that is really open, preferring the one used last.
+
+    Only runs when the start-up choice was automatic (an endpoint from a start script, auto-detect or the silent
+    fake fallback), never for an explicit fake/live mode or under the test switch without an injected probe.
+    Order: the remembered app if it answers /health; else keep the start-up endpoint if it answers; else the first
+    other known app that answers. Nothing is switched when no app answers. Never raises.
+    Returns {checked, switched, target, reason}.
+    """
+    env = os.environ if environ is None else environ
+    info = service.bridge_info()
+    report: dict[str, Any] = {"checked": False, "switched": False, "target": info.get("target"), "reason": ""}
+    if info.get("mode") not in _RESTORABLE_MODES:
+        report["reason"] = f"start-up mode {info.get('mode')!r} is explicit; kept it"
+        return report
+    if probe is None and is_test_mode(env):
+        report["reason"] = f"{TEST_ENV} is set: no probing"
+        return report
+    check = probe or probe_scene_health
+    targets = scene_targets(env)
+    current = info.get("endpoint")
+    remembered = remembered_scene_target(env)
+    order: list[str] = []
+    if remembered:
+        order.append(remembered)
+    order += [name for name, url in targets.items() if url and url == current and name not in order]
+    order += [name for name, url in targets.items() if url and name not in order]
+    report["checked"] = True
+    for name in order:
+        endpoint = targets[name]
+        if not _health_result(check, endpoint)["reachable"]:
+            continue
+        report["target"] = name
+        if endpoint == current:
+            report["reason"] = f"{name} ({endpoint}) answers; kept it"
+            return report
+        result = switch_scene_target(
+            service, name, environ=env, probe=lambda _url, _timeout: True, bridge_factory=bridge_factory
+        )
+        report["switched"] = bool(result.get("ok"))
+        why = "the app you used last" if name == remembered else "the only app that answers"
+        report["reason"] = f"switched to {name} ({endpoint}): {why}"
+        return report
+    report["reason"] = "no app answered /health; kept the start-up choice"
+    return report
+
+
+def install_failover(
+    service: SceneMCPService,
+    environ: Mapping[str, str] | None = None,
+    probe: Callable[[str, float], Any] | None = None,
+) -> bool:
+    """Let the service's HTTP bridge move itself to the app that is open when its own app refuses connections.
+
+    Seen 2026-12-02: the router started while both apps were closed, kept pointing at Isaac Sim, and opening
+    Composer later still needed router_set_scene_target. With this, the first scene call that finds its app closed
+    probes the other known apps (300 ms each, 127.0.0.1 only) and switches the SAME bridge object to the first one
+    that answers; the service's backend_info then says so (mode 'http_failover'). Read-only calls are re-run there;
+    edits stop with a message (http_bridge). Never under the test switch without an injected probe; never raises.
+    Returns True when installed.
+    """
+    env = os.environ if environ is None else environ
+    bridge = getattr(service, "_bridge", None)
+    if not isinstance(bridge, HttpSceneBridge) or (probe is None and is_test_mode(env)):
+        return False
+    check = probe or probe_scene_health
+
+    def failover(dead: str) -> str | None:
+        for name, url in scene_targets(env).items():
+            if not url or url == dead or not _health_result(check, url)["reachable"]:
+                continue
+            with _SWITCH_LOCK:
+                if service._bridge is not bridge:
+                    return None  # someone switched meanwhile; leave it
+                info = _backend_info(
+                    "http_failover", "HttpSceneBridge",
+                    f"{dead} stopped answering and {name} ({url}) answers, so the scene tools switched to it", url)
+                info["target"] = name
+                bridge.endpoint = url
+                service.swap_bridge(bridge, info)
+            return url
+        return None
+
+    bridge.failover = failover
+    return True
+
+
 _SCENE_TARGET_HINTS = {
     "isaac": (
         "start Isaac Sim with start-isaacsim.ps1 (or run isaacsim-study/reload_mcp_bridge.py in its Script Editor)"

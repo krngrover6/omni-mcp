@@ -411,3 +411,122 @@ def test_loopback_openers_never_follow_a_redirect_to_another_endpoint():
             server.shutdown()
             server.server_close()
     assert hits == []
+
+
+def _started_on(endpoint: str, mode: str = "http_env") -> SceneMCPService:
+    info = runtime._backend_info(mode, "HttpSceneBridge", "start script", endpoint)
+    return SceneMCPService(_LiveStandIn(endpoint, "Start"), backend_info=info)
+
+
+def _probe_only(up: set[str]):
+    def probe(endpoint: str, timeout: float) -> dict:
+        return {"reachable": endpoint in up, "probed": True}
+
+    return probe
+
+
+def test_restart_reconnects_to_the_remembered_app_when_it_answers():
+    import tempfile
+    from pathlib import Path
+
+    folder = Path(tempfile.mkdtemp())
+    env = {runtime.SCENE_TARGET_FILE_ENV: str(folder / "t.json")}
+    assert runtime.remembered_scene_target(env) is None
+    assert runtime.remember_scene_target("composer", env) is True
+    assert runtime.remembered_scene_target(env) == "composer"
+    assert runtime.remember_scene_target("fake", env) is False  # only real apps are remembered
+    factory = _factory({COMPOSER: "ComposerStage", ISAAC: "IsaacStage"})
+    with _NoSockets():
+        # The start script said Isaac, both answer: the remembered Composer wins.
+        service = _started_on(ISAAC)
+        report = runtime.restore_scene_target(service, env, probe=_probe_only({ISAAC, COMPOSER}), bridge_factory=factory)
+        assert report["switched"] and report["target"] == "composer", report
+        assert service.bridge_info()["endpoint"] == COMPOSER
+        # Remembered Composer is closed, Isaac answers: keep Isaac.
+        service = _started_on(ISAAC)
+        report = runtime.restore_scene_target(service, env, probe=_probe_only({ISAAC}), bridge_factory=factory)
+        assert not report["switched"] and report["target"] == "isaac", report
+        # Nothing remembered, start-up app closed, the other app is open: switch to it.
+        runtime.scene_target_memory_path(env).unlink()
+        service = _started_on(ISAAC)
+        report = runtime.restore_scene_target(service, env, probe=_probe_only({COMPOSER}), bridge_factory=factory)
+        assert report["switched"] and report["target"] == "composer", report
+        # No app answers: nothing changes.
+        service = _started_on(ISAAC)
+        report = runtime.restore_scene_target(service, env, probe=_probe_only(set()), bridge_factory=factory)
+        assert not report["switched"] and service.bridge_info()["endpoint"] == ISAAC, report
+        # An explicit mode is never overridden.
+        service = _started_on(ISAAC, mode="live_kit")
+        report = runtime.restore_scene_target(service, env, probe=_probe_only({COMPOSER}), bridge_factory=factory)
+        assert not report["checked"] and not report["switched"], report
+
+
+def test_restore_under_the_test_switch_reads_and_probes_nothing():
+    with _NoSockets():
+        assert runtime.scene_target_memory_path(TEST_MODE) is None
+        assert runtime.remember_scene_target("composer", TEST_MODE) is False
+        report = runtime.restore_scene_target(_started_on(ISAAC), TEST_MODE)
+        assert not report["checked"] and not report["switched"], report
+
+
+class _Reply:
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def read(self, *_args):
+        return self._body
+
+
+def test_a_closed_app_fails_over_to_the_open_one_reads_retry_edits_stop():
+    from omniverse_scene_mcp.http_bridge import HttpSceneBridge
+
+    calls: list[str] = []
+
+    def fake_urlopen(request, timeout=None):
+        url = request.full_url
+        calls.append(url)
+        if url.startswith(ISAAC):
+            raise URLError(ConnectionRefusedError(10061, "refused"))
+        return _Reply(json.dumps({"ok": True, "result": {"status": "composer-ok"}}).encode())
+
+    saved = http_bridge.urlopen
+    http_bridge.urlopen = fake_urlopen
+    try:
+        service = SceneMCPService(HttpSceneBridge(ISAAC), backend_info=runtime._backend_info(
+            "http_env", "HttpSceneBridge", "start script", ISAAC))
+        assert runtime.install_failover(service, LIVE_MODE, probe=_probe_only({COMPOSER})) is True
+        assert service.ping() == {"status": "composer-ok"}  # read: switched and re-run
+        info = service.bridge_info()
+        assert info["endpoint"] == COMPOSER and info["mode"] == "http_failover" and info["target"] == "composer"
+        # An edit on a closed app: switch, but do not apply it on the other app by surprise.
+        service2 = SceneMCPService(HttpSceneBridge(ISAAC), backend_info=runtime._backend_info(
+            "http_env", "HttpSceneBridge", "start script", ISAAC))
+        runtime.install_failover(service2, LIVE_MODE, probe=_probe_only({COMPOSER}))
+        before = len(calls)
+        try:
+            service2._bridge._rpc("move", {"path": "/World/A"})
+        except ValueError as exc:
+            assert "run the same call again" in str(exc), exc
+        else:
+            raise AssertionError("an edit must not be re-run on another app")
+        assert [c for c in calls[before:] if c.startswith(COMPOSER)] == []  # nothing was sent to Composer
+        assert service2.bridge_info()["endpoint"] == COMPOSER
+        # No app open: the normal 'unavailable' error, nothing switched.
+        service3 = SceneMCPService(HttpSceneBridge(ISAAC), backend_info=runtime._backend_info(
+            "http_env", "HttpSceneBridge", "start script", ISAAC))
+        runtime.install_failover(service3, LIVE_MODE, probe=_probe_only(set()))
+        try:
+            service3.ping()
+        except ValueError as exc:
+            assert "unavailable" in str(exc)
+        assert service3.bridge_info()["endpoint"] == ISAAC
+    finally:
+        http_bridge.urlopen = saved
+    assert runtime.install_failover(SceneMCPService(FakeSceneBridge()), LIVE_MODE) is False
+    assert runtime.install_failover(service, TEST_MODE) is False  # test switch without a probe: never installed

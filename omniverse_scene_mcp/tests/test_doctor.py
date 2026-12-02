@@ -199,3 +199,37 @@ def test_doctor_command_runs_without_the_mcp_library():
             "print('mcp' in sys.modules, 'omniverse_scene_mcp.server' in sys.modules)" % src)
     done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=60)
     assert done.stdout.strip() == "False False", done.stderr
+
+
+def test_watchdog_state_reads_the_shortcut_and_the_last_log_line():
+    import tempfile
+
+    root = Path(tempfile.mkdtemp())
+    startup = root / "startup"
+    startup.mkdir()
+    assert doctor.watchdog_state(root, startup)["status"] == "not_installed"
+    (startup / doctor.WATCHDOG_LINK).write_text("", encoding="utf-8")
+    log = root / "isaacsim-study" / "router-watchdog.log"
+    log.parent.mkdir()
+    assert doctor.watchdog_state(root, startup)["status"] == "watching"
+    log.write_text("2026-12-02 08:40:45  Router is down (two checks in a row); restarting it.\n", encoding="utf-8")
+    assert doctor.watchdog_state(root, startup)["status"] == "restarting"
+    log.write_text("x\n2026-12-02 09:00:00  Router died 4 times within an hour; stopping the watchdog. Check it.\n",
+                   encoding="utf-8")
+    state = doctor.watchdog_state(root, startup)
+    assert state["status"] == "gave_up" and "stopping" in state["last_log_line"]
+
+
+def test_offline_router_with_a_watchdog_says_wait_instead_of_start():
+    import tempfile
+
+    root = Path(tempfile.mkdtemp())
+    for status, expect in (("watching", "Wait one minute"), ("gave_up", "The router keeps crashing"),
+                           ("not_installed", "Start the router")):
+        result = doctor.diagnose(workspace=root, ports={}, procs={}, capabilities=lambda port: None,
+                                 router_health_report=None, source_changed=None, reloads=lambda r, k: None,
+                                 watchdog=lambda r, s=status: {"installed": s != "not_installed", "status": s,
+                                                                "last_log_line": None})
+        assert result["do_this_now"].startswith(expect), (status, result["do_this_now"])
+        assert any(p["part"] == "watchdog" and p["status"] == status for p in result["parts"])
+        assert "Do this now:" in doctor.render_text(result)
