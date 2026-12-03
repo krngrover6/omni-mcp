@@ -415,7 +415,7 @@ def test_make_rigid_body_refusals_write_nothing():
         ("/World/Missing", {}, "does not exist"),
         ("/physicsScene", {}, "not imageable"),
         ("/World/Typeless", {}, "not imageable"),
-        ("/World/Box", {"approximation": "sdf"}, "approximation must be one of"),
+        ("/World/Box", {"approximation": "triangleMesh"}, "approximation must be one of"),
         ("/World/Box", {"mass": 0}, "mass must be greater than 0"),
         ("/World/Box", {"mass": -1}, "mass must be greater than 0"),
         ("/World/Box", {"density": "heavy"}, "density must be a number"),

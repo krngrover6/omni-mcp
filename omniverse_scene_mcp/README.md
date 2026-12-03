@@ -576,6 +576,18 @@ Robot inspector (`robot_inspector.py`, pure pxr, read-only):
   or a saved scene / robot asset under the workspace (for example
   `isaacsim-assets-6.1.0/Assets/Isaac/6.1/Isaac/Robots/FrankaRobotics/FrankaPanda/franka.usd`) opened read-only
 
+Robot setup checks (`robot_setup_check.py`, pure pxr, read-only, live or `scene_file=`; from the SO-100 arm
+livestream, tried on Isaac 6.1's franka.usd and ur10e.usd):
+
+- `robot_gains_check(robot_root=None)` - per driven hinge/slider: worst-pose gravity sag, natural frequency, damping
+  ratio, maxForce vs the weight, a suggested stiffness/damping where it is too soft, and a whole robot ~100x/1000x too
+  soft (cm/mm-to-m export mistake). Stage units aware (USD gains are per degree, in kg*unit^2/s^2).
+- `robot_articulation_root_check(robot_root=None)` - top prim, base link or the fixed joint to the world are fine;
+  flags a root on another joint, a child link, a prim without links, nested roots, joints without a root.
+- `robot_collision_check(robot_root=None)` - collision approximation per part, solidity (mesh volume / convex wrap),
+  contact parts (finger, gripper, jaw ...) that need convexDecomposition/sdf, and overlapping colliders with
+  self-collision on (the "exploding robot"). `scene_make_collider(approximation="sdf")` applies PhysX SDF collision.
+
 Docker docs helper (`docker_docs.py`; never pulls, builds, starts or stops anything; key values are never read):
 
 - `docs_docker_status(service="usd", check_endpoint=False)` - read-only `docker version` / `image ls` / `ps`

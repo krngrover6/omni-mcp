@@ -1,0 +1,214 @@
+"""physics_drift_test: drive a vehicle straight for N frames and MEASURE how far it drifts sideways and turns.
+
+Why (Isaac Toyota WASD car, 2026-11-20 .. 12-02): the car pulled left with W only. vehicle_symmetry_check found
+possible causes (wheels ~12 mm off-centre, no centre of mass on the body) but only a measurement says which fix
+helps. This runs the same straight drive every time and remembers each run, so "set the centre of mass, run again"
+shows "drift 0.42 m -> 0.05 m" instead of a guess.
+
+Kit only (Isaac Sim): it reuses kit_live_extras.simulation_step (PhysX update_simulation + update_transformations
+each frame, like PhysX's Step button), so poses are in USD while it measures. Safety: the simulation must be PAUSED
+first (sim_play, then sim_pause, as separate calls: then Stop restores every body); drive speeds given in `drives`
+are set temporarily in the session layer (never saved) and put back; at the end the simulation is stopped, which
+puts the car back where it started. Runs are remembered in isaacsim-study/drift_tests.json.
+
+analyse_track() is pure maths (tested without Kit).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import time
+from pathlib import Path
+from typing import Any
+
+HISTORY = Path(__file__).resolve().parents[3] / "isaacsim-study" / "drift_tests.json"
+MAX_FRAMES = 1200
+SAMPLE_EVERY = 10
+
+
+def _yaw_deg(matrix_rows: list[list[float]], up: str) -> float:
+    """Heading (degrees) of the body's local X axis around the up axis."""
+    x_axis = matrix_rows[0][:3]
+    if up == "Z":
+        return math.degrees(math.atan2(x_axis[1], x_axis[0]))
+    return math.degrees(math.atan2(-x_axis[2], x_axis[0]))  # Y up: heading in the X-Z plane
+
+
+def analyse_track(samples: list[dict[str, Any]], up: str = "Z", mpu: float = 1.0) -> dict[str, Any]:
+    """samples: [{'frame': n, 'position': [x, y, z], 'rows': 4x4 world matrix rows}] in stage units.
+    'Straight ahead' is the body's heading at the START (its local X axis, or -X if the car drove that way), which
+    is what a driver aims along; sideways = distance off that line at the end, max_sideways = the most along the way."""
+    if len(samples) < 2:
+        return {"ok": False, "error": "need at least two samples"}
+    ground = (0, 1) if up == "Z" else (0, 2)
+    p0, p1 = samples[0]["position"], samples[-1]["position"]
+    start_yaw = _yaw_deg(samples[0]["rows"], up)
+    end_yaw = _yaw_deg(samples[-1]["rows"], up)
+    turn = (end_yaw - start_yaw + 180.0) % 360.0 - 180.0
+    dx = (p1[ground[0]] - p0[ground[0]]) * mpu
+    dy = (p1[ground[1]] - p0[ground[1]]) * mpu
+    travelled = math.hypot(dx, dy)
+    # The body's start heading as the "straight ahead" line (local X or -X, whichever the car actually moved along).
+    heading = math.radians(start_yaw)
+    fx, fy = math.cos(heading), math.sin(heading)
+    if up != "Z":
+        fx, fy = math.cos(heading), -math.sin(heading)
+    forward = dx * fx + dy * fy
+    if forward < 0:  # the car drives along local -X: flip the reference so 'forward' is positive
+        fx, fy, forward = -fx, -fy, -forward
+    sideways = -dx * fy + dy * fx  # + = to the left of the start heading (right-handed, up axis towards you)
+    max_side = 0.0
+    for sample in samples:
+        sx = (sample["position"][ground[0]] - p0[ground[0]]) * mpu
+        sy = (sample["position"][ground[1]] - p0[ground[1]]) * mpu
+        side = -sx * fy + sy * fx
+        if abs(side) > abs(max_side):
+            max_side = side
+    height_change = ((p1[2] if up == "Z" else p1[1]) - (p0[2] if up == "Z" else p0[1])) * mpu
+    per_metre = sideways / forward if forward > 0.05 else None
+    if forward < 0.05:
+        verdict = "The body hardly moved forward: are the drives turning the wheels (sign, speed, stiffness 0)?"
+    elif abs(per_metre) < 0.01 and abs(turn) < 1.0:
+        verdict = "Drives straight: under 1 cm sideways per metre and under 1 degree of turn."
+    else:
+        side_word = "LEFT" if sideways > 0 else "RIGHT"
+        verdict = (f"Pulls {side_word}: {abs(sideways):.3f} m sideways after {forward:.2f} m "
+                   f"({abs(per_metre) * 100:.1f} cm per metre), heading turned {turn:+.1f} deg.")
+    return {"ok": True, "forward_m": round(forward, 3), "sideways_m": round(sideways, 3),
+            "max_sideways_m": round(max_side, 3), "drift_cm_per_m": round(per_metre * 100, 2) if per_metre else None,
+            "heading_change_deg": round(turn, 2), "height_change_m": round(height_change, 3),
+            "travelled_m": round(travelled, 3), "verdict": verdict,
+            "sign_note": "sideways + = left of the start heading, - = right (looking down the up axis)."}
+
+
+def _history() -> list[dict[str, Any]]:
+    try:
+        return json.loads(HISTORY.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def _remember(entry: dict[str, Any]) -> dict[str, Any] | None:
+    runs = _history()
+    previous = next((r for r in reversed(runs) if r.get("body") == entry["body"]), None)
+    runs.append(entry)
+    try:
+        HISTORY.parent.mkdir(parents=True, exist_ok=True)
+        HISTORY.write_text(json.dumps(runs[-50:], indent=1), encoding="utf-8")
+    except OSError:
+        pass
+    return previous
+
+
+def physics_drift_test(body: str, drives: Any = None, frames: int = 240, label: str = "",
+                       dry_run: bool = True) -> dict[str, Any]:
+    """Isaac Sim, live: drive the vehicle straight for `frames` frames and MEASURE sideways drift (m and cm per
+    metre), heading change and height change of `body` (the chassis prim). drives = {joint path: target speed in
+    deg/s} sets angular drive targetVelocity temporarily (session layer, put back after), e.g. the rear wheel
+    joints; omit it if something else already drives the car. Needs a PAUSED simulation (sim_play, then sim_pause).
+    Stops the simulation at the end, which puts the car back. Each run is remembered: the next run on the same body
+    shows the change (label= names the run, e.g. 'centre of mass set')."""
+    from . import kit_live_extras as extras
+
+    usd = extras._kit_module("omni.usd")
+    if usd is None:
+        return extras._not_kit("omni.usd is not importable")
+    if isinstance(frames, bool) or not isinstance(frames, int) or not 30 <= frames <= MAX_FRAMES:
+        return {"ok": False, "error": f"frames must be a whole number from 30 to {MAX_FRAMES}"}
+    from pxr import Sdf, Usd, UsdGeom, UsdPhysics
+
+    stage = usd.get_context().get_stage()
+    if stage is None:
+        return {"ok": False, "error": "No open stage"}
+    prim = stage.GetPrimAtPath(body) if isinstance(body, str) and body.startswith("/") else None
+    if not prim or not prim.IsA(UsdGeom.Xformable):
+        return {"ok": False, "error": f"body must be the vehicle's chassis prim path, not {body!r}"}
+    plan_drives = []
+    for path, speed in (drives or {}).items() if isinstance(drives, dict) else []:
+        joint = stage.GetPrimAtPath(path)
+        if not joint or not joint.HasAPI(UsdPhysics.DriveAPI, "angular"):
+            return {"ok": False, "error": f"{path} has no angular drive (DriveAPI:angular)"}
+        if isinstance(speed, bool) or not isinstance(speed, (int, float)) or abs(speed) > 100000:
+            return {"ok": False, "error": f"target speed for {path} must be a number of deg/s"}
+        attr = UsdPhysics.DriveAPI(joint, "angular").GetTargetVelocityAttr()
+        plan_drives.append({"joint": path, "now": attr.Get(), "set": float(speed)})
+    if drives is not None and not isinstance(drives, dict):
+        return {"ok": False, "error": "drives must be {joint path: target speed in deg/s}"}
+    state = extras.simulation_status()
+    plan = {"body": body, "frames": frames, "drives": plan_drives, "label": label,
+            "simulation_now": "playing" if state.get("playing") else "paused" if state.get("paused")
+            else "stopped" if state.get("stopped") else state.get("message")}
+    if not state.get("paused") or state.get("playing") or state.get("stopped"):
+        return {"ok": False, "written": False, "plan": plan,
+                "error": "The simulation must be PAUSED first: call sim_play, then sim_pause (two separate calls), "
+                         "then run this. That way the final Stop puts the car back exactly."}
+    if dry_run is not False:
+        return {"ok": True, "dry_run": True, "written": False, "plan": plan,
+                "note": "Preview: dry_run=False steps the simulation, measures, puts the drive speeds back and "
+                        "stops the simulation (the car returns to its start). Nothing is saved."}
+    up = str(UsdGeom.GetStageUpAxis(stage))
+    mpu = float(UsdGeom.GetStageMetersPerUnit(stage))
+    session = stage.GetSessionLayer()
+    written: list[tuple[str, bool, Any]] = []  # (attribute path, spec existed before, its old session value)
+
+    def sample(frame: int) -> dict[str, Any]:
+        matrix = UsdGeom.XformCache(Usd.TimeCode.Default()).GetLocalToWorldTransform(prim)
+        return {"frame": frame, "position": list(matrix.ExtractTranslation()),
+                "rows": [list(matrix.GetRow(i)) for i in range(4)]}
+
+    samples, step_notes = [], []
+    try:
+        with Usd.EditContext(stage, session):
+            for row in plan_drives:
+                attr = UsdPhysics.DriveAPI(stage.GetPrimAtPath(row["joint"]), "angular").GetTargetVelocityAttr()
+                old_spec = session.GetAttributeAtPath(attr.GetPath())
+                old_value = old_spec.default if old_spec is not None and old_spec.HasDefaultValue() else None
+                written.append((str(attr.GetPath()), old_spec is not None, old_value))
+                attr.Set(row["set"])
+        samples.append(sample(0))
+        done = 0
+        while done < frames:
+            chunk = min(SAMPLE_EVERY, frames - done)
+            result = extras.simulation_step(chunk)
+            if not result.get("ok", True) or result.get("via") not in (None, "physx"):
+                step_notes.append(result.get("message") or str(result)[:200])
+                if not result.get("ok", True):
+                    break
+            done += chunk
+            samples.append(sample(done))
+    finally:
+        for path, existed, old_value in written:  # put the drive speeds back exactly as they were
+            spec = session.GetAttributeAtPath(Sdf.Path(path))
+            if spec is None:
+                continue
+            if existed and old_value is not None:
+                spec.default = old_value
+            elif existed:
+                spec.ClearDefaultValue()
+            else:
+                session.GetPrimAtPath(spec.path.GetPrimPath()).RemoveProperty(spec)
+        stopped = extras.simulation_stop()
+    analysis = analyse_track(samples, up, mpu)
+    entry = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "body": body, "label": label, "frames": frames,
+             "drives": {r["joint"]: r["set"] for r in plan_drives}, **{k: analysis.get(k) for k in (
+                 "forward_m", "sideways_m", "drift_cm_per_m", "heading_change_deg")}}
+    previous = _remember(entry) if analysis.get("ok") else None
+    result = {"ok": analysis.get("ok", False), "dry_run": False, "written": False, "plan": plan, **analysis,
+              "frames_stepped": samples[-1]["frame"] if samples else 0,
+              "track": [{"frame": s["frame"], "position_m": [round(v * mpu, 3) for v in s["position"]]}
+                        for s in samples[:: max(1, len(samples) // 12)]],
+              "stopped": bool(stopped.get("ok", True)),
+              "note": "Drive speeds put back and simulation stopped (the car is back at its start). Nothing saved."}
+    if step_notes:
+        result["step_notes"] = step_notes[:5]
+    if previous and analysis.get("ok"):
+        before, now = previous.get("drift_cm_per_m"), analysis.get("drift_cm_per_m")
+        result["compared_with_last_run"] = {
+            "last_run": previous.get("label") or previous.get("at"), "drift_cm_per_m_before": before,
+            "drift_cm_per_m_now": now,
+            "heading_change_before": previous.get("heading_change_deg"), "heading_change_now": analysis.get(
+                "heading_change_deg"),
+            "plain": (f"Drift {before} -> {now} cm per metre" if before is not None and now is not None
+                      else "Not comparable (the car hardly moved in one of the runs).")}
+    return result

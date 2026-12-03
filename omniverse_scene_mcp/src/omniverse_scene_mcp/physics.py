@@ -45,7 +45,10 @@ else:
 
 EARTH_GRAVITY = 9.81  # m/s^2
 DEFAULT_GRAVITY = (0.0, 0.0, -EARTH_GRAVITY)  # m/s^2 in a Z-up frame; rotated onto the stage up axis
-APPROXIMATIONS = ("convexHull", "convexDecomposition", "boundingCube", "boundingSphere", "meshSimplification", "none")
+APPROXIMATIONS = ("convexHull", "convexDecomposition", "boundingCube", "boundingSphere", "meshSimplification", "sdf", "none")
+# "sdf" is PhysX's own token (Isaac's "SDF Mesh"): physics:approximation = "sdf" plus PhysxSDFMeshCollisionAPI, which
+# plain pxr has no Python class for, so it is applied by name (verified in Isaac 6.1's PhysxSchema: sdfResolution 256).
+SDF_API = "PhysxSDFMeshCollisionAPI"
 # Applied API schema name -> UsdPhysics class name. These are the only APIs this module adds or removes.
 MODULE_APIS = {
     "PhysicsRigidBodyAPI": "RigidBodyAPI",
@@ -355,9 +358,10 @@ def make_rigid_body(
 def make_collider(stage: Any, prim_path: str, *, approximation: str | None = None, dry_run: bool = True) -> dict[str, Any]:
     """Plan (dry_run=True, the default) or apply CollisionAPI to a gprim, or to every gprim below a group prim.
 
-    approximation (convexHull, convexDecomposition, boundingCube, boundingSphere, meshSimplification or none)
-    applies MeshCollisionAPI and sets physics:approximation on the meshes; implicit shapes (Cube, Sphere,
-    Capsule, ...) always collide with their exact shape. A collider without a rigid body above it is static.
+    approximation (convexHull, convexDecomposition, boundingCube, boundingSphere, meshSimplification, sdf or none)
+    applies MeshCollisionAPI and sets physics:approximation on the meshes ('sdf' also applies PhysX's
+    PhysxSDFMeshCollisionAPI); implicit shapes (Cube, Sphere, Capsule, ...) always collide with their exact shape.
+    A collider without a rigid body above it is static.
     """
     action = "make_collider"
     dry = _dry(dry_run)
@@ -616,7 +620,16 @@ def _plan_colliders(
             _plan_attribute(
                 stage, target, target.GetPath(), "physics:approximation", approximation, approximation, ops, unchanged, warnings
             )
+            if approximation == "sdf":
+                _plan_api(target, SDF_API, ops, unchanged)
         _huge_mesh_warning(target, approximation, warnings)
+    if approximation == "sdf":
+        notes.append(
+            "SDF (signed distance field): PhysX samples the real, hollow-allowed shape on a 3D grid (sdfResolution 256 "
+            "by default), so concave parts like gripper fingers touch exactly. It is the most accurate and the slowest "
+            "to cook and simulate, PhysX-only, and needs GPU dynamics; use it on the few contact parts, convexHull on "
+            "the rest."
+        )
     if approximation is not None and implicit:
         kinds = ", ".join(sorted(set(implicit)))
         notes.append(f"approximation applies only to meshes; the {kinds} prim(s) collide with their exact shape.")
@@ -728,7 +741,17 @@ def _schema_attribute_names(api_name: str) -> list[str]:
 
 def _has_api(prim: Any, name: str) -> bool:
     try:
-        return name in prim.GetAppliedSchemas()
+        if name in prim.GetAppliedSchemas():
+            return True
+        if name in MODULE_APIS:
+            return False
+        # A PhysX-only API (e.g. PhysxSDFMeshCollisionAPI) is unregistered outside Kit, so GetAppliedSchemas hides it:
+        # read the authored apiSchemas list ops instead.
+        for spec in prim.GetPrimStack():
+            op = spec.GetInfo("apiSchemas") if spec.HasInfo("apiSchemas") else None
+            if op is not None and name in op.GetAddedOrExplicitItems():
+                return True
+        return False
     except Exception:
         return False
 
@@ -1029,7 +1052,10 @@ def _apply(stage: Any, op: dict[str, Any]) -> None:
             raise ValueError(f"Could not define a PhysicsScene at {path}")
         return
     prim = stage.GetPrimAtPath(path)
-    if op["kind"] == "api" and op["op"] == "apply":
+    if op["kind"] == "api" and op["op"] == "apply" and op["name"] not in MODULE_APIS:
+        if not prim.AddAppliedSchema(op["name"]):  # PhysX API by name (no pxr class outside Kit)
+            raise ValueError(f"Could not apply {op['name']}")
+    elif op["kind"] == "api" and op["op"] == "apply":
         if not getattr(UsdPhysics, MODULE_APIS[op["name"]]).Apply(prim):
             raise ValueError(f"Could not apply {op['name']}")
     elif op["kind"] == "api" and op["op"] == "remove":

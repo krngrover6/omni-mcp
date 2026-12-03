@@ -170,6 +170,8 @@ _add("asset_audit", "texture_check units_check", "stage", "Live insight")
 _add("save_check", "save_check risky_step_check", "stage", "Live insight")
 _add("instance_help", "instance_edit_help", "stage", "Live insight")
 _add("vehicle_check", "vehicle_symmetry_check", "stage", "Live insight")
+# Robot setup checks from the SO-100 arm livestream: gains + unit scale, articulation root, colliders + explode check.
+_add("robot_setup_check", "robot_gains_check robot_articulation_root_check robot_collision_check", "stage", "Robots")
 # The app's own clicks (menus, windows, actions, buttons), opening a scene and switching extensions: Kit only.
 _add("kit_ui", "ui_targets ui_click scene_open scene_open_status extension_find extension_toggle", "kit",
      "Live insight", "ui_click scene_open extension_toggle")
@@ -182,6 +184,8 @@ _add("sdg_coach", "sdg_map sdg_dataset_quality", "local", "Simulation & screensh
 _add("sdg_coach", "sdg_actor_config_check", "local", "Simulation & screenshots", "sdg_actor_config_check")
 _add("sdg_coach", "sdg_where_am_i", "stage", "Simulation & screenshots")
 _add("sdg_expert", "sdg_design", "local", "Simulation & screenshots")
+_add("material_dedupe", "material_dedupe", "stage", "Lights/cameras/materials", "material_dedupe")
+_add("physics_drift", "physics_drift_test", "kit", "Assets & physics", "physics_drift_test")
 _add("asset_edit", "asset_collect material_library_create", "local", "Assets & physics",
      "asset_collect material_library_create")
 _add("kit_members", "kit_object_members:object_members", "kit", "Knowledge & docs")
