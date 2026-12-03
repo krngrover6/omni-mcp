@@ -289,6 +289,18 @@ def test_set_drive_gains_warnings_and_refusals():
     assert "0 or more" in jc.set_drive_gains(stage, "/World/Arm", "shoulder", stiffness=-1)["error"]
     assert "Pass stiffness" in jc.set_drive_gains(stage, "/World/Arm", "shoulder")["error"]
     assert "joints must" in jc.set_drive_gains(stage, "/World/Arm", [], stiffness=1)["error"]
+    assert "not both" in jc.set_drive_gains(stage, "/World/Arm", "shoulder", stiffness=1, scale=2)["error"]
+    assert "more than 0" in jc.set_drive_gains(stage, "/World/Arm", "shoulder", scale=0)["error"]
+
+
+def test_set_drive_gains_scale_multiplies_each_joints_own_values():
+    stage = _robot()
+    old_k = _target(stage, "/World/Arm/base/shoulder", field="stiffness")
+    old_d = _target(stage, "/World/Arm/base/shoulder", field="damping")
+    done = jc.set_drive_gains(stage, "/World/Arm", None, scale=100, dry_run=False)
+    assert done["ok"] and done["written"], done
+    assert math.isclose(_target(stage, "/World/Arm/base/shoulder", field="stiffness"), old_k * 100)
+    assert math.isclose(_target(stage, "/World/Arm/base/shoulder", field="damping"), (old_d or 0.0) * 100)
 
 
 # ------------------------------------------------------------------------------------------------ poses

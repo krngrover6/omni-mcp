@@ -100,6 +100,29 @@ def test_fixed_gains_are_believable():
     assert all(row["verdict"] in ("believable",) or "damped" in row["verdict"] for row in result["joints"]), result
 
 
+def _set_gains(stage, stiffness, damping):
+    for name in ("shoulder", "elbow"):
+        drive = UsdPhysics.DriveAPI.Get(stage.GetPrimAtPath(f"/World/arm/joints/{name}"), "angular")
+        drive.GetStiffnessAttr().Set(stiffness)
+        drive.GetDampingAttr().Set(damping)
+
+
+def test_low_damping_is_fine_when_the_solver_damps_it_and_never_suggests_a_weaker_spring():
+    fast = _arm()
+    _set_gains(fast, 100.0, 0.0001)  # very stiff, almost no damping: like NVIDIA's so100.usd
+    result = check.robot_gains_check(fast, "/World/arm")
+    assert result["findings"] == [], result["findings"]
+    assert all("settles on its own" in row["verdict"] for row in result["joints"]), result["joints"]
+    slow = _arm()
+    UsdPhysics.Scene.Define(slow, "/physicsScene").GetPrim().CreateAttribute(
+        "physxScene:timeStepsPerSecond", Sdf.ValueTypeNames.Int).Set(100000)  # steps far faster than the swing
+    _set_gains(slow, 100.0, 0.0001)
+    result = check.robot_gains_check(slow, "/World/arm")
+    rows = [row for row in result["joints"] if "suggested" in row]
+    assert rows and all("barely damped" in row["verdict"] for row in rows), result["joints"]
+    assert all(row["suggested"]["stiffness"] >= 100.0 - 1e-6 and row["suggested"]["damping"] > 0.0001 for row in rows)
+
+
 def test_root_on_the_fixed_world_joint_is_a_note_and_on_a_hinge_an_error():
     fixed = check.robot_articulation_root_check(_arm(), "/World/arm")  # the URDF importer's root_joint
     assert fixed["findings"] == [] and "fixed-base" in fixed["roots"][0]["verdict"], fixed
@@ -121,7 +144,7 @@ def test_overlapping_finger_explodes_only_with_self_collision_on():
     assert "exploding robot" in text and "finger: contact part with convexHull" in text, text
     rows = {row["link"].rsplit("/", 1)[-1]: row for row in on["colliders"]}
     assert rows["upper"]["solidity"] > 0.9 and rows["finger"]["solidity"] < 0.75, rows  # box convex, jaw concave
-    assert "concave" not in rows["upper"]["verdict"]
+    assert "concave" not in rows["upper"]["verdict"] and on["concave_links"] is None
     off = check.robot_collision_check(_arm(finger=True, root_on_joint=False, self_collision=False), "/World/arm")
     assert off["overlaps"] == [] and off["self_collision"] is False
 

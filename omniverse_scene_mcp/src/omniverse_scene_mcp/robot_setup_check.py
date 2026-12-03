@@ -116,7 +116,10 @@ class _Robot:
         self.parent_of: dict[str, str] = {}
         for joint in self.joints:
             j = UsdPhysics.Joint(joint)
-            b0, b1 = _targets(j.GetBody0Rel()), _targets(j.GetBody1Rel())
+            # A body that is not a rigid body but holds the robot's links (Isaac Lab's so101.usda bolts root_joint to
+            # its own top Xform) is the static world for PhysX, not a link.
+            b0, b1 = [[path for path in _targets(rel) if not self._world_anchor(stage, path)]
+                      for rel in (j.GetBody0Rel(), j.GetBody1Rel())]
             for path in b0 + b1:
                 prim = stage.GetPrimAtPath(path)
                 if prim and path not in self.links:
@@ -125,6 +128,14 @@ class _Robot:
                 self.children.setdefault(b0[0], []).append((b1[0], joint))
                 self.parent_of[b1[0]] = b0[0]
         self._mass: dict[str, tuple[float, bool]] = {}
+
+    def _world_anchor(self, stage: Any, path: str) -> bool:
+        from pxr import UsdPhysics
+
+        prim = stage.GetPrimAtPath(path)
+        if not prim or prim.HasAPI(UsdPhysics.RigidBodyAPI):
+            return False
+        return any(link.startswith(path + "/") for link in self.links)
 
     # frames ------------------------------------------------------------------------------------------------------
 
@@ -225,6 +236,18 @@ def _drive(joint: Any, kind: str) -> dict[str, Any] | None:
 # --- 1. gains + unit scale -----------------------------------------------------------------------------------------
 
 
+def _physics_steps_per_second(stage: Any) -> float:
+    """physxScene:timeStepsPerSecond of the first PhysicsScene; PhysX's default is 60."""
+    for prim in stage.Traverse():
+        if prim.GetTypeName() == "PhysicsScene":
+            value = prim.GetAttribute("physxScene:timeStepsPerSecond").Get() if prim.HasAttribute(
+                "physxScene:timeStepsPerSecond") else None
+            if value:
+                return float(value)
+            break
+    return 60.0
+
+
 def robot_gains_check(stage: Any, robot_root: Any = None) -> dict[str, Any]:
     """Read-only: are the robot's drive stiffness/damping believable? Per hinge/slider with a drive: how far gravity
     pulls it off its target in the worst pose (sag), how fast it responds (natural frequency), whether it wobbles
@@ -238,6 +261,7 @@ def robot_gains_check(stage: Any, robot_root: Any = None) -> dict[str, Any]:
     deg = 180.0 / math.pi
     torque_si = robot.kpu * robot.mpu ** 2  # USD torque (kg*unit^2/s^2) -> N*m
     rows, findings, estimated = [], [], set()
+    steps_per_s = _physics_steps_per_second(stage)
     for joint in robot.joints:
         hinge = joint.IsA(UsdPhysics.RevoluteJoint)
         if not hinge and not joint.IsA(UsdPhysics.PrismaticJoint):
@@ -301,7 +325,15 @@ def robot_gains_check(stage: Any, robot_root: Any = None) -> dict[str, Any]:
         limit = SAG_DEG_OK if hinge else SAG_MM_OK
         if row["_sag"] > limit:
             notes.append(f"too soft: gravity alone pulls it {row['sag']} off its target in the worst pose")
-        if zeta is not None and zeta < 0.1:
+        # Rule of thumb: PhysX joint drives are implicit, and implicit stepping adds its own damping, ratio about
+        # omega*dt/2. NVIDIA's so100.usd / so101 are tuned on that (authored ratio 0.007-0.1 at 60 steps/s).
+        solver_zeta = omega / (2 * steps_per_s) if omega else 0.0
+        if zeta is not None and omega:
+            row["effective_damping_ratio"] = _r(zeta + solver_zeta)
+        if zeta is not None and zeta < 0.1 and zeta + solver_zeta >= 0.1:
+            info.append(f"low authored damping ratio {row['damping_ratio']}, but PhysX's implicit drive at "
+                        f"{steps_per_s:g} steps/s adds about {_r(solver_zeta)}: settles on its own, fine")
+        elif zeta is not None and zeta < 0.1:
             notes.append(f"barely damped (ratio {row['damping_ratio']}): it overshoots and wobbles")
         elif zeta is not None and zeta > 5:
             # NVIDIA's own robots (franka.usd: ratio 8-200) are tuned like this: smooth, no overshoot. Info only.
@@ -315,8 +347,9 @@ def robot_gains_check(stage: Any, robot_root: Any = None) -> dict[str, Any]:
         # Suggested start (rule of thumb), back in this stage's USD units.
         k_hold = load / (math.radians(TARGET_SAG_DEG) if hinge else TARGET_SAG_MM / 1000)
         k_fast = inertia * (2 * math.pi * MIN_SUGGEST_HZ) ** 2
-        k_new = max(k_hold, k_fast)
-        c_new = 2 * math.sqrt(k_new * inertia)
+        # Never suggest a weaker spring than the one already there: a stiff but wobbly joint only needs damping.
+        k_new = max(k_hold, k_fast, k) if row["_sag"] > limit else k
+        c_new = max(2 * math.sqrt(k_new * inertia), c)
         if notes:  # only where something is wrong: a tuned joint keeps its own values
             row["suggested"] = {"stiffness": _r(k_new / to_usd), "damping": _r(c_new / to_usd)}
         row["verdict"] = "; ".join(notes + info) if notes or info else "believable"
@@ -338,8 +371,9 @@ def robot_gains_check(stage: Any, robot_root: Any = None) -> dict[str, Any]:
                10: "a unit or exporter mistake", 10000: "a cm-to-m mix-up counted twice (lengths are squared in torques)"}
         findings.insert(0, f"The whole robot is about {scale}x too soft: {len(soft)} of {len(judged)} driven joints sag, "
                            f"and {scale}x stiffer fixes most of them. That pattern points to {why[scale]} in the CAD/URDF "
-                           f"export, like the SO-100 arm in the video. Try robot_drive_gains with every stiffness and "
-                           f"damping x{scale} (dry run first), then run this check again.")
+                           f"export, like the SO-100 arm in the video. Try robot_drive_gains(robot_root=..., scale={scale}) "
+                           f"(multiplies every joint's own stiffness and damping; dry run first), then run this check "
+                           f"again.")
     if robot.mpu != 1.0 and judged:
         findings.append(f"This stage is in {robot.mpu} m units. USD gains are in stage units (torque = kg*unit^2/s^2), "
                         f"so the same real motor needs a {_r(1 / robot.mpu ** 2)}x bigger number here than in a metre "
@@ -583,7 +617,7 @@ def robot_collision_check(stage: Any, robot_root: Any = None) -> dict[str, Any]:
     from pxr import Gf, UsdPhysics
 
     robot = _Robot(stage, _start(stage, robot_root))
-    findings, rows = [], []
+    findings, rows, concave = [], [], []
     colliders: dict[str, list[Any]] = {}
     for path in list(robot.links)[:MAX_LINKS]:
         shapes = _colliders(robot, path)
@@ -615,9 +649,11 @@ def robot_collision_check(stage: Any, robot_root: Any = None) -> dict[str, Any]:
             elif contact and approx == "convexHull":
                 row["note"] = "contact part, convex hull: fine for boxy parts; try convexDecomposition if grasps slip"
             elif fill is not None and fill < CONCAVE_FILL and approx == "convexHull":
-                notes.append(f"concave (the mesh fills only {round(fill * 100)}% of its convex wrap): the hull "
-                             "bridges every dip, so objects stop in mid-air near it; convexDecomposition if it "
-                             "touches things")
+                # Not a finding: convex hulls on arm links are the normal, fast choice (the livestream and NVIDIA's
+                # Isaac Lab SO-101 do exactly this). It only matters if objects must touch this link.
+                row["note"] = (f"concave (fills {round(fill * 100)}% of its convex wrap): fine for an arm link; "
+                               "convexDecomposition only if objects must rest on or touch it")
+                concave.append(link_name)
             row["verdict"] = "; ".join(notes) if notes else "fine"
             for note in notes:
                 findings.append(f"{link_name}: {note}")
@@ -669,6 +705,9 @@ def robot_collision_check(stage: Any, robot_root: Any = None) -> dict[str, Any]:
              else f"{len(rows)} collider(s) checked: shapes fit and nothing overlaps.")
     return {"ok": True, "read_only": True, "self_collision": self_on, "colliders": rows[:80],
             "overlaps": overlaps[:20], "findings": findings[:30],
+            "concave_links": (f"{len(set(concave))} link(s) are concave under a convex hull "
+                              f"({', '.join(sorted(set(concave))[:6])}): normal for arm links (the livestream keeps "
+                              "convexHull on them too); upgrade one only if objects must touch it.") if concave else None,
             "note": ("Overlap uses each collider's own bounding box, an upper bound of its hull: a hit means 'look "
                      "here', check it in the viewport (eye icon > Show By Type > Physics > Colliders)."),
             "plain": plain}

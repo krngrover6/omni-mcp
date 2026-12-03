@@ -529,13 +529,16 @@ def set_drive_gains(
     joints: Any = None,
     stiffness: Any = None,
     damping: Any = None,
+    scale: Any = None,
     *,
     dry_run: bool = True,
 ) -> dict[str, Any]:
     """Plan (dry_run=True) or author drive stiffness and/or damping (USD units: per degree for hinges).
 
     joints: a joint name/path, a list of them, or None/"all" for every driven hinge/slider. Pass stiffness, damping
-    or both (numbers >= 0); a None value is left unchanged. See GAINS_GUIDE for what they mean and typical values.
+    or both (numbers >= 0); a None value is left unchanged. Or pass scale instead (e.g. 100 or 0.01): each chosen
+    joint's OWN stiffness and damping are multiplied by it, the fix robot_gains_check suggests for a whole robot that
+    is ~100x too soft. See GAINS_GUIDE for what they mean and typical values.
     """
     action = "set_drive_gains"
     dry = _dry(dry_run)
@@ -543,8 +546,13 @@ def set_drive_gains(
     try:
         robot, _info = _robot(stage, robot_root)
         _check_edit_target(stage, warnings)
-        if stiffness is None and damping is None:
-            raise _Refusal("Pass stiffness, damping or both.")
+        factor = None if scale is None else _finite(scale, "scale")
+        if factor is not None and (stiffness is not None or damping is not None):
+            raise _Refusal("Pass either scale or stiffness/damping, not both.")
+        if factor is not None and factor <= 0:
+            raise _Refusal(f"scale must be more than 0, got {factor:g}.")
+        if stiffness is None and damping is None and factor is None:
+            raise _Refusal("Pass stiffness, damping or both (or scale to multiply the current values).")
         new_k = None if stiffness is None else _finite(stiffness, "stiffness")
         new_d = None if damping is None else _finite(damping, "damping")
         for name, value in (("stiffness", new_k), ("damping", new_d)):
@@ -563,10 +571,13 @@ def set_drive_gains(
         mpu, kgpu = _mpu(stage), _kgpu(stage)
         plan = []
         for row in chosen:
+            old = row["drive"]
+            if factor is not None:
+                new_k = (old["stiffness"] or 0.0) * factor
+                new_d = (old["damping"] or 0.0) * factor
             fields = [name for name, value in (("stiffness", new_k), ("damping", new_d)) if value is not None]
             for field in fields:
                 _check_writable(stage, row, field)
-            old = row["drive"]
             k = old["stiffness"] if new_k is None else new_k
             d = old["damping"] if new_d is None else new_d
             writes = {}
