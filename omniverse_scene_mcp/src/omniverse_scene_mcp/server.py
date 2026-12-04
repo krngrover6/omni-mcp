@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
@@ -2085,6 +2086,203 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
         else:
             result["message"] = status.get("note") or status.get("message") or "The screenshot was not written in time."
             result["stalled"] = bool(status.get("stalled"))
+        return result
+
+    @app.tool(name="physics_drift_compare")
+    async def physics_drift_compare(body: str, fixes: list | None = None, drives: dict | None = None,
+                                    frames: int = 240, dry_run: bool = True) -> dict:
+        """Isaac Sim, live: A/B-test vehicle fixes WITHOUT saving anything. Runs the straight-drive measurement
+        (physics_drift_test) once as it is (baseline), then once per fix, and ranks them. fixes = [{'name': 'centre
+        of mass', 'set': {'/Car/Body.physics:centerOfMass': [0, 0, 0.5]}}, ...] (up to 5; values go into the session
+        layer BEFORE play, because PhysX reads masses and joint frames when the simulation starts; a missing
+        physics:mass / centerOfMass applies MassAPI there too). Each fix is put back after its run; the simulation
+        is stopped after every run (the car returns to its start). The simulation must be STOPPED to begin."""
+        if not isinstance(body, str) or not body.startswith("/"):
+            return _error("body must be the chassis prim path, e.g. '/World/Toyota/Body'", target="scene")
+        fixes = fixes or []
+        if not isinstance(fixes, list) or len(fixes) > 5 or any(
+                not isinstance(f, dict) or not isinstance(f.get("set"), dict) or not f.get("set") for f in fixes):
+            return _error("fixes must be a list of up to 5 {'name': ..., 'set': {'/prim.attr': value}}", target="scene")
+        if isinstance(frames, bool) or not isinstance(frames, int) or not 30 <= frames <= 1200:
+            return _error("frames must be a whole number from 30 to 1200", target="scene")
+        bridge = getattr(router._scene, "_bridge", None)
+        rpc = getattr(bridge, "_rpc", None)
+        if not callable(rpc):
+            return _error("No live app: open Isaac Sim with the car scene first", target="scene")
+        runs_plan = [{"name": "baseline (as it is)", "set": {}}] + [
+            {"name": str(f.get("name") or f"fix {i + 1}"), "set": f["set"]} for i, f in enumerate(fixes)]
+        status = router._scene.simulation_status()
+        if not status.get("stopped"):
+            return _error("Stop the simulation first (sim_stop): each run starts from the saved start pose",
+                          target="scene", simulation=status.get("message") or status)
+        if dry_run is not False:
+            return {"ok": True, "dry_run": True, "written": False, "target": "scene", "runs": runs_plan,
+                    "frames": frames, "drives": drives,
+                    "note": ("Preview: dry_run=False runs these one after another (about a few seconds each); every "
+                             "fix lives only in the session layer and is put back; nothing is saved.")}
+
+        def feature(tool: str, arguments: dict, timeout: float = 20.0) -> dict:
+            try:
+                return rpc("feature_call", {"tool": tool, "arguments": arguments}, timeout=timeout)
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:400]}
+
+        from . import physics_drift
+
+        runs: list[dict] = []
+        for item in runs_plan:
+            token = None
+            run: dict[str, Any] = {"name": item["name"]}
+            try:
+                if item["set"]:
+                    applied = await asyncio.to_thread(feature, "session_try_apply", {"values": item["set"]})
+                    if not applied.get("ok"):
+                        runs.append({**run, "error": applied.get("error") or applied.get("message")})
+                        continue
+                    token, run["applied"] = applied["token"], applied.get("applied")
+                await asyncio.to_thread(router._scene.simulation_play)
+                await asyncio.sleep(0.6)
+                await asyncio.to_thread(router._scene.simulation_pause)
+                await asyncio.sleep(0.3)
+                measured = await asyncio.to_thread(feature, "physics_drift_test", {
+                    "body": body, "drives": drives, "frames": frames, "label": item["name"], "dry_run": False}, 240.0)
+                for key in ("drift_cm_per_m", "heading_change_deg", "forward_m", "sideways_m", "verdict", "error"):
+                    if measured.get(key) is not None:
+                        run[key] = measured[key]
+                if not measured.get("ok"):
+                    run.setdefault("error", measured.get("message") or "measurement failed")
+            finally:
+                if token:
+                    restored = await asyncio.to_thread(feature, "session_try_restore", {"token": token})
+                    run["put_back"] = bool(restored.get("ok"))
+                stat = router._scene.simulation_status()
+                if not stat.get("stopped"):
+                    await asyncio.to_thread(router._scene.simulation_stop)
+            runs.append(run)
+        summary = physics_drift.compare_runs(runs)
+        return {"ok": True, "dry_run": False, "written": False, "target": "scene", "runs": runs, **summary,
+                "note": "Every fix was put back and the simulation stopped after each run. Nothing was saved."}
+
+    @app.tool(name="variant_tour")
+    async def variant_tour(prim_path: str, variant_set: str | None = None, screenshots: bool = True,
+                           width: int = 640, settle_seconds: float = 1.5) -> dict:
+        """Live app: walk through every option of a variant menu (e.g. car paint, wheels) on prim_path: what each
+        option changes compared with the current one, options that change nothing, the variant checker's issues and
+        (screenshots=True) one viewport picture per option. Options are shown by selecting them in the SESSION layer
+        only and the selection is put back after each picture: your files never change."""
+        rpc = getattr(getattr(router._scene, "_bridge", None), "_rpc", None)
+        if not callable(rpc):
+            return _error("No live app: open the scene in Composer or Isaac first", target="scene")
+        if isinstance(width, bool) or not isinstance(width, int) or not 64 <= width <= 2048:
+            return _error("width must be 64-2048 px", target="scene")
+
+        def feature(tool: str, arguments: dict, timeout: float = 30.0) -> dict:
+            try:
+                return rpc("feature_call", {"tool": tool, "arguments": arguments}, timeout=timeout)
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:400]}
+
+        summary = await asyncio.to_thread(feature, "variant_tour_summary",
+                                          {"prim_path": prim_path, "variant_set": variant_set}, 60.0)
+        if not summary.get("ok"):
+            return {"target": "scene", **summary}
+        result = {"target": "scene", **summary}
+        if not screenshots:
+            return result
+        loop = asyncio.get_running_loop()
+        pictures, taken = [], 0
+        for menu in summary.get("menus", []):
+            for row in menu.get("options", []):
+                if taken >= 12:
+                    break
+                selected = await asyncio.to_thread(feature, "variant_preview_select", {
+                    "prim_path": prim_path, "variant_set": menu["variant_set"], "variant": row["option"]})
+                if not selected.get("ok"):
+                    pictures.append({"option": f"{menu['variant_set']}={row['option']}",
+                                     "error": selected.get("error") or selected.get("message")})
+                    continue
+                try:
+                    await asyncio.sleep(min(max(float(settle_seconds), 0.3), 10.0))
+                    started = await asyncio.to_thread(router._scene.capture_viewport, None, width=width, height=None)
+                    image = None
+                    if started.get("ok"):
+                        deadline = loop.time() + 10
+                        while loop.time() < deadline:
+                            status = await asyncio.to_thread(router._scene.capture_status, started["path"])
+                            if not status.get("ok") or status.get("ready"):
+                                image = status.get("resized_path") or (started["path"] if status.get("ready") else None)
+                                break
+                            await asyncio.sleep(0.3)
+                    pictures.append({"option": f"{menu['variant_set']}={row['option']}", "image_path": image})
+                    taken += 1
+                finally:
+                    await asyncio.to_thread(feature, "variant_preview_restore", {"token": selected["token"]})
+        result.update(pictures=pictures, files_unchanged=True,
+                      how_to_see="Open each image_path to compare the options side by side.")
+        return result
+
+    @app.tool(name="sdg_pilot_run")
+    async def sdg_pilot_run(camera: str, frames: int = 6, width: int = 640, height: int = 480,
+                            annotations: list | None = None, randomize: dict | None = None,
+                            project_dir: str | None = None, dry_run: bool = True) -> dict:
+        """Isaac Sim, live: a SMALL test capture (2-10 frames) before a long SDG run, then judge it at once with
+        sdg_dataset_quality (black frames, identical frames = randomization not working, tiny/empty boxes, class
+        balance, ...). Output goes to a NEW folder (default isaacsim-study/sdg_pilots/pilot_<time>). The stage is
+        never saved; randomize changes are put back after the run. Answer: 'scale up' or what to fix first."""
+        from pathlib import Path as _Path
+        from . import sdg_coach
+
+        if isinstance(frames, bool) or not isinstance(frames, int) or not 2 <= frames <= 10:
+            return _error("frames must be 2-10 for a pilot (use sdg_start for a real run)", target="scene")
+        annotations = annotations or ["rgb", "bounding_box_2d_tight"]
+        folder = project_dir or str(_Path(__file__).resolve().parents[3] / "isaacsim-study" / "sdg_pilots")
+        name = "pilot_" + time.strftime("%Y%m%d_%H%M%S")
+        rpc = getattr(getattr(router._scene, "_bridge", None), "_rpc", None)
+        if not callable(rpc):
+            return _error("No live app: open the SDG scene in Isaac Sim first", target="scene")
+
+        def feature(tool: str, arguments: dict, timeout: float = 30.0) -> dict:
+            try:
+                return rpc("feature_call", {"tool": tool, "arguments": arguments}, timeout=timeout)
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:400]}
+
+        args = {"project_dir": folder, "name": name, "camera": camera, "frames": frames, "width": width,
+                "height": height, "annotations": annotations, "randomize": randomize}
+        if dry_run is not False:
+            preview = await asyncio.to_thread(feature, "sdg_start", {**args, "dry_run": True})
+            return {"target": "scene", **preview, "pilot": True,
+                    "next": "dry_run=False captures these frames, then judges them with sdg_dataset_quality."}
+        os.makedirs(folder, exist_ok=True)
+        job = await asyncio.to_thread(feature, "sdg_start", {**args, "dry_run": False}, 60.0)
+        if not job.get("ok") or not job.get("job_id"):
+            return {"target": "scene", "ok": False, "stage": "start", **job}
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 300
+        status = job
+        while loop.time() < deadline:
+            await asyncio.sleep(1.0)
+            status = await asyncio.to_thread(feature, "sdg_status", {"job_id": job["job_id"]})
+            if status.get("status") in ("completed", "failed", "cancelled") or not status.get("ok", True):
+                break
+        out_dir = job.get("output_dir")
+        result: dict[str, Any] = {"target": "scene", "ok": status.get("status") == "completed", "pilot": True,
+                                  "job_status": status.get("status"), "output_dir": out_dir,
+                                  "frames_written": status.get("frames_written")}
+        if status.get("error"):
+            result["error"] = status["error"]
+        if out_dir and os.path.isdir(out_dir):
+            quality = await asyncio.to_thread(sdg_coach.sdg_dataset_quality, out_dir, min(frames, 6))
+            result["quality"] = {k: quality.get(k) for k in ("verdict", "findings", "expert_findings", "classes",
+                                                             "per_class", "frame_variety") if k in quality}
+            highs = [f for f in (quality.get("expert_findings") or []) if f.get("severity") == "high"]
+            if not result["ok"]:
+                result["decision"] = "The pilot did not finish: fix the error above, then run the pilot again."
+            elif quality.get("findings") or highs:
+                result["decision"] = "Fix first, do NOT scale up yet: " + quality.get("verdict", "")
+            else:
+                result["decision"] = ("Scale up: the pilot passes. Run the real job with the same settings and more "
+                                      "frames (sdg_start), then judge it again with sdg_dataset_quality.")
         return result
 
     def _reload_app(app_name: str | None) -> str | dict:

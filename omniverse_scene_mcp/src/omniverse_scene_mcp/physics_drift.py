@@ -101,6 +101,166 @@ def _remember(entry: dict[str, Any]) -> dict[str, Any] | None:
     return previous
 
 
+# ------------------------------------------------------------------------------- try a fix without saving it
+# physics_drift_compare (router) sets a fix BEFORE play (PhysX reads masses, centres of mass and joint frames when the
+# simulation starts), measures, then puts everything back. These two Kit features do the setting and putting back.
+
+_TRIES: dict[str, dict[str, Any]] = {}
+_MASS_ATTRS = {"physics:mass", "physics:centerOfMass", "physics:density", "physics:diagonalInertia",
+               "physics:principalAxes"}
+
+
+def _typed(attr: Any, value: Any) -> Any:
+    """value converted to the attribute's own USD type (lists -> Gf vectors, numbers -> float/int)."""
+    python_class = attr.GetTypeName().type.pythonClass
+    if python_class is None:
+        return value
+    if isinstance(value, (list, tuple)):
+        return python_class(*value)
+    return python_class(value)
+
+
+def session_try_apply(values: Any) -> dict[str, Any]:
+    """Kit: set {'/prim.attribute': value} in the SESSION layer (never saved), remembering the exact old session
+    state so session_try_restore(token) puts it back. A physics:mass / physics:centerOfMass on a prim without MassAPI
+    applies MassAPI (session layer only). Each attribute must exist on the prim, except those MassAPI attributes."""
+    from . import kit_live_extras as extras
+
+    usd = extras._kit_module("omni.usd")
+    if usd is None:
+        return extras._not_kit("omni.usd is not importable")
+    from pxr import Sdf, Usd, UsdPhysics
+
+    if not isinstance(values, dict) or not values or len(values) > 40:
+        return {"ok": False, "error": "values must be {'/prim/path.attribute': value} with 1-40 entries"}
+    stage = usd.get_context().get_stage()
+    if stage is None:
+        return {"ok": False, "error": "No open stage"}
+    session = stage.GetSessionLayer()
+    plan = []
+    for key, value in values.items():
+        path = Sdf.Path(key) if isinstance(key, str) else Sdf.Path()
+        if not path.IsPropertyPath():
+            return {"ok": False, "error": f"{key!r} is not '/prim/path.attribute'"}
+        prim = stage.GetPrimAtPath(path.GetPrimPath())
+        if not prim:
+            return {"ok": False, "error": f"No prim at {path.GetPrimPath()}"}
+        name = path.name
+        attr = prim.GetAttribute(name)
+        needs_mass_api = False
+        if not attr:
+            if name not in _MASS_ATTRS:
+                return {"ok": False, "error": f"{prim.GetPath()} has no attribute {name!r}"}
+            needs_mass_api = not prim.HasAPI(UsdPhysics.MassAPI)
+        plan.append((prim, name, value, needs_mass_api))
+    token = f"try{len(_TRIES) + 1}_{int(time.time())}"
+    record: dict[str, Any] = {"attrs": [], "api": []}
+    applied = []
+    try:
+        with Usd.EditContext(stage, session):
+            for prim, name, value, needs_mass_api in plan:
+                if needs_mass_api:
+                    spec = session.GetPrimAtPath(prim.GetPath())
+                    old_api = spec.GetInfo("apiSchemas") if spec is not None and spec.HasInfo("apiSchemas") else None
+                    record["api"].append((str(prim.GetPath()), spec is not None, old_api))
+                    UsdPhysics.MassAPI.Apply(prim)
+                attr = prim.GetAttribute(name)
+                old_spec = session.GetAttributeAtPath(attr.GetPath())
+                old_value = old_spec.default if old_spec is not None and old_spec.HasDefaultValue() else None
+                record["attrs"].append((str(attr.GetPath()), old_spec is not None, old_value))
+                before = attr.Get()
+                attr.Set(_typed(attr, value))
+                applied.append({"attribute": str(attr.GetPath()), "was": _plain(before), "now": _plain(attr.Get())})
+    except Exception as exc:  # noqa: BLE001 - put back what was set before the failure
+        _TRIES[token] = record
+        session_try_restore(token)
+        return {"ok": False, "error": f"Could not set the values: {type(exc).__name__}: {exc}"[:400]}
+    _TRIES[token] = record
+    return {"ok": True, "token": token, "applied": applied, "layer": "session (never saved)"}
+
+
+def session_try_restore(token: Any) -> dict[str, Any]:
+    """Kit: undo session_try_apply exactly (old session values back, specs it created removed)."""
+    from . import kit_live_extras as extras
+
+    usd = extras._kit_module("omni.usd")
+    if usd is None:
+        return extras._not_kit("omni.usd is not importable")
+    from pxr import Sdf
+
+    record = _TRIES.pop(token, None) if isinstance(token, str) else None
+    if record is None:
+        return {"ok": False, "error": f"Unknown token {token!r} (already restored, or the bridge was reloaded)"}
+    stage = usd.get_context().get_stage()
+    session = stage.GetSessionLayer()
+    restored = 0
+    for path, existed, old_value in reversed(record["attrs"]):
+        spec = session.GetAttributeAtPath(Sdf.Path(path))
+        if spec is None:
+            continue
+        if existed and old_value is not None:
+            spec.default = old_value
+        elif existed:
+            spec.ClearDefaultValue()
+        else:
+            session.GetPrimAtPath(spec.path.GetPrimPath()).RemoveProperty(spec)
+        restored += 1
+    for prim_path, existed, old_api in reversed(record["api"]):
+        spec = session.GetPrimAtPath(Sdf.Path(prim_path))
+        if spec is None:
+            continue
+        if old_api is not None:
+            spec.SetInfo("apiSchemas", old_api)
+        else:
+            spec.ClearInfo("apiSchemas")
+        if not existed and not spec.properties and not spec.nameChildren and not [
+                k for k in spec.ListInfoKeys() if k not in ("specifier", "typeName")]:
+            parent = spec.nameParent or session.pseudoRoot
+            del parent.nameChildren[spec.name]
+    return {"ok": True, "restored": restored}
+
+
+def _plain(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    try:
+        return [round(float(v), 6) for v in value]
+    except TypeError:
+        return str(value)
+
+
+def compare_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Rank measured runs (first = baseline): smaller |drift| and |heading change| is better. Pure maths."""
+    def badness(run: dict[str, Any]) -> float | None:
+        drift, turn = run.get("drift_cm_per_m"), run.get("heading_change_deg")
+        if drift is None or turn is None:
+            return None
+        return abs(drift) + abs(turn) * 0.5  # 1 deg of heading change ~ as bad as 0.5 cm/m of side drift
+    base = runs[0] if runs else {}
+    base_bad = badness(base)
+    rows = []
+    for run in runs:
+        bad = badness(run)
+        row = {"name": run.get("name"), "drift_cm_per_m": run.get("drift_cm_per_m"),
+               "heading_change_deg": run.get("heading_change_deg"), "forward_m": run.get("forward_m"),
+               "verdict": run.get("verdict") or run.get("error")}
+        if bad is not None and base_bad not in (None, 0) and run is not base:
+            row["better_than_baseline_pct"] = round((base_bad - bad) / base_bad * 100, 1)
+        rows.append(row)
+    scored = [(badness(r), r) for r in runs[1:] if badness(r) is not None]
+    best = min(scored, key=lambda pair: pair[0], default=None)
+    if best is None or base_bad is None:
+        plain = "Not comparable: a run failed or the car hardly moved."
+    elif best[0] < base_bad * 0.8:
+        plain = (f"Best fix: {best[1].get('name')} (drift {base.get('drift_cm_per_m')} -> "
+                 f"{best[1].get('drift_cm_per_m')} cm/m, heading {base.get('heading_change_deg')} -> "
+                 f"{best[1].get('heading_change_deg')} deg). Make it permanent yourself in the Property panel, then save.")
+    else:
+        plain = "No fix helped by more than 20%: the cause is probably elsewhere (tyre colliders, friction, drives)."
+    return {"table": rows, "best": best[1].get("name") if best and best[0] < (base_bad or 0) * 0.8 else None,
+            "plain": plain, "scoring": "badness = |drift cm/m| + 0.5 x |heading change deg|; lower is better."}
+
+
 def physics_drift_test(body: str, drives: Any = None, frames: int = 240, label: str = "",
                        dry_run: bool = True) -> dict[str, Any]:
     """Isaac Sim, live: drive the vehicle straight for `frames` frames and MEASURE sideways drift (m and cm per
