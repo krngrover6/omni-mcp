@@ -190,6 +190,10 @@ _add("physics_drift", "session_try_apply session_try_restore", "kit", "Assets & 
 _add("scene_cleanup", "unused_cleanup", "stage", "Scene: change safely", "unused_cleanup")
 _add("variant_tour", "variant_tour_summary", "stage", "Live insight")
 _add("variant_tour", "variant_preview_select variant_preview_restore", "kit", "Live insight")
+_add("file_diff", "file_diff_explain", "local", "Live insight")
+_add("variant_proxy", "variant_fill_proxy", "stage", "Scene: change safely", "variant_fill_proxy")
+_add("configurator", "configurator_build", "stage", "Scene: change safely", "configurator_build")
+_add("joint_response", "joint_step_measure", "kit", "Robots", "joint_step_measure")
 _add("asset_edit", "asset_collect material_library_create", "local", "Assets & physics",
      "asset_collect material_library_create")
 _add("kit_members", "kit_object_members:object_members", "kit", "Knowledge & docs")

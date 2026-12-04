@@ -2088,6 +2088,128 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
             result["stalled"] = bool(status.get("stalled"))
         return result
 
+    def _live_feature(tool: str, arguments: dict, timeout: float = 30.0) -> dict:
+        rpc = getattr(getattr(router._scene, "_bridge", None), "_rpc", None)
+        if not callable(rpc):
+            return {"ok": False, "error": "No live app: open Isaac Sim / Composer first"}
+        try:
+            return rpc("feature_call", {"tool": tool, "arguments": arguments}, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:400]}
+
+    async def _play_then_pause() -> dict:
+        status = router._scene.simulation_status()
+        if not status.get("stopped"):
+            return {"ok": False, "error": "Stop the simulation first (sim_stop): the test starts from the saved pose"}
+        await asyncio.to_thread(router._scene.simulation_play)
+        await asyncio.sleep(0.6)
+        await asyncio.to_thread(router._scene.simulation_pause)
+        await asyncio.sleep(0.3)
+        return {"ok": True}
+
+    @app.tool(name="joint_step_response")
+    async def joint_step_response(joint: str, step: float = 30.0, frames: int = 180, dry_run: bool = True) -> dict:
+        """Isaac Sim, live: give one robot joint a step command (step degrees for a hinge, stage units for a slider)
+        and MEASURE how it really moves: rise time, overshoot, settling time, steady error, wobbles, plus gain advice
+        (damping x2, stiffness x4, blocked by a limit...). The target is set in the session layer and put back; the
+        simulation is played, paused, stepped and stopped by the tool (the robot returns to its pose). Start STOPPED."""
+        preview = await asyncio.to_thread(_live_feature, "joint_step_measure",
+                                          {"joint": joint, "step": step, "frames": frames, "dry_run": True})
+        if dry_run is not False or (not preview.get("ok") and "PAUSED" not in str(preview.get("error"))):
+            if "PAUSED" in str(preview.get("error")):  # expected before play: show the plan as a preview
+                preview = {"ok": True, "dry_run": True, "plan": preview.get("plan"),
+                           "note": "Preview: dry_run=False plays, pauses, steps the joint and stops again."}
+            return {"target": "scene", **preview}
+        started = await _play_then_pause()
+        if not started.get("ok"):
+            return {"target": "scene", **started}
+        try:
+            result = await asyncio.to_thread(_live_feature, "joint_step_measure",
+                                             {"joint": joint, "step": step, "frames": frames, "dry_run": False}, 300.0)
+        finally:
+            if not router._scene.simulation_status().get("stopped"):
+                await asyncio.to_thread(router._scene.simulation_stop)
+        return {"target": "scene", **result}
+
+    @app.tool(name="physics_to_video")
+    async def physics_to_video(frames: int = 120, steps_per_frame: int = 1, width: int = 960, fps: float = 30.0,
+                               out_dir: str | None = None, dry_run: bool = True) -> dict:
+        """Isaac Sim / Composer, live: record a PHYSICS run as pictures (Movie Capture does not run physics: the cloth
+        froze). Plays and pauses the simulation, then for each frame steps PhysX steps_per_frame times and saves a
+        viewport screenshot; finally stops (everything returns to its start). Output folder (new): PNG frames, an
+        animated GIF and flipbook.html (open it in a browser). Nothing in the scene is saved. Start STOPPED."""
+        from pathlib import Path as _Path
+        from . import physics_video
+
+        if isinstance(frames, bool) or not isinstance(frames, int) or not 2 <= frames <= 600:
+            return _error("frames must be 2-600 pictures", target="scene")
+        if isinstance(steps_per_frame, bool) or not isinstance(steps_per_frame, int) or not 1 <= steps_per_frame <= 20:
+            return _error("steps_per_frame must be 1-20 physics steps per picture", target="scene")
+        folder = _Path(out_dir) if out_dir else (_Path(__file__).resolve().parents[3] / "isaacsim-study" /
+                                                  "physics_videos" / ("run_" + time.strftime("%Y%m%d_%H%M%S")))
+        plan = {"pictures": frames, "physics_steps": frames * steps_per_frame, "folder": str(folder),
+                "estimated_minutes": round(frames * 1.0 / 60, 1)}
+        status = router._scene.simulation_status()
+        if not status.get("ok", True) and "Kit" in str(status.get("message")):
+            return _error("No live app with physics: open the scene in Isaac Sim first", target="scene")
+        if dry_run is not False:
+            return {"ok": True, "dry_run": True, "target": "scene", "plan": plan,
+                    "note": "Preview: dry_run=False records it (about 1 s per picture). Keep the app window visible: "
+                            "a hidden viewport may not redraw."}
+        if folder.exists() and any(folder.iterdir()):
+            return _error(f"{folder} is not empty: give a new out_dir", target="scene")
+        started = await _play_then_pause()
+        if not started.get("ok"):
+            return {"target": "scene", **started}
+        loop = asyncio.get_running_loop()
+        saved: list[str] = []
+        problems: list[str] = []
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            for index in range(frames):
+                if index:
+                    stepped = await asyncio.to_thread(router._scene.simulation_step, steps_per_frame)
+                    if not stepped.get("ok", True):
+                        problems.append(str(stepped.get("message") or stepped)[:200])
+                        break
+                await asyncio.sleep(0.15)  # let the viewport redraw the new poses
+                capture = await asyncio.to_thread(router._scene.capture_viewport, str(folder), width=width,
+                                                  height=None)
+                if not capture.get("ok"):
+                    problems.append(str(capture.get("message") or capture.get("error"))[:200])
+                    break
+                deadline = loop.time() + 10
+                ready = None
+                while loop.time() < deadline:
+                    state = await asyncio.to_thread(router._scene.capture_status, capture["path"])
+                    if not state.get("ok") or state.get("ready"):
+                        ready = state.get("resized_path") or (capture["path"] if state.get("ready") else None)
+                        break
+                    await asyncio.sleep(0.2)
+                if not ready:
+                    problems.append(f"picture {index + 1} was not written in time (is the viewport visible?)")
+                    break
+                final = folder / f"frame_{index:04d}.png"
+                os.replace(ready, final)
+                if capture["path"] != ready and os.path.exists(capture["path"]):
+                    os.remove(capture["path"])  # the full-size original of the resized copy we kept
+                saved.append(str(final))
+        finally:
+            if not router._scene.simulation_status().get("stopped"):
+                await asyncio.to_thread(router._scene.simulation_stop)
+        result: dict[str, Any] = {"ok": bool(saved) and not problems, "target": "scene", "plan": plan,
+                                  "frames_saved": len(saved), "folder": str(folder),
+                                  "note": "Simulation stopped: everything is back at its start. Nothing saved."}
+        if problems:
+            result["problems"] = problems
+        if saved:
+            result["flipbook"] = physics_video.flipbook_html(saved, str(folder / "flipbook.html"), fps)
+            gif = await asyncio.to_thread(physics_video.make_gif, saved, str(folder / "run.gif"), fps)
+            result["gif"] = gif.get("path") or gif.get("error")
+            result["mp4_hint"] = ("For an MP4 install ffmpeg, then: ffmpeg -framerate "
+                                  f"{fps:g} -i frame_%04d.png -pix_fmt yuv420p run.mp4 (in that folder).")
+        return result
+
     @app.tool(name="physics_drift_compare")
     async def physics_drift_compare(body: str, fixes: list | None = None, drives: dict | None = None,
                                     frames: int = 240, dry_run: bool = True) -> dict:
