@@ -167,7 +167,8 @@ _add("asset_audit", "kind_check material_audit instancing_report asset_inventory
 _add("asset_edit", "material_replace asset_repoint material_bind_pattern", "stage", "Scene: change safely",
      "material_replace asset_repoint material_bind_pattern")
 _add("asset_audit", "texture_check units_check", "stage", "Live insight")
-_add("save_check", "save_check risky_step_check", "stage", "Live insight")
+_add("save_check", "save_check risky_step_check save_preflight", "stage", "Live insight")
+_add("instance_opportunities", "instance_opportunities", "stage", "Live insight")
 _add("instance_help", "instance_edit_help", "stage", "Live insight")
 _add("vehicle_check", "vehicle_symmetry_check", "stage", "Live insight")
 # Robot setup checks from the SO-100 arm livestream: gains + unit scale, articulation root, colliders + explode check.
@@ -191,6 +192,7 @@ _add("scene_cleanup", "unused_cleanup", "stage", "Scene: change safely", "unused
 _add("variant_tour", "variant_tour_summary", "stage", "Live insight")
 _add("variant_tour", "variant_preview_select variant_preview_restore", "kit", "Live insight")
 _add("file_diff", "file_diff_explain", "local", "Live insight")
+_add("asset_map", "asset_map", "local", "Assets & physics", "asset_map")
 _add("variant_proxy", "variant_fill_proxy", "stage", "Scene: change safely", "variant_fill_proxy")
 _add("configurator", "configurator_build", "stage", "Scene: change safely", "configurator_build")
 _add("joint_response", "joint_step_measure", "kit", "Robots", "joint_step_measure")

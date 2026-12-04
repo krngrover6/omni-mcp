@@ -262,12 +262,20 @@ def file_diff_explain(old_path: str, new_path: Any = None, prim: Any = None, lim
     temp = tempfile.mkdtemp(prefix="file_diff_")
     try:
         old_layer, new_layer = _open(old_path, temp), _open(new_path, temp)
-        old_specs, new_specs = _collect(old_layer), _collect(new_layer)
-        old_meta, new_meta = _layer_meta(old_layer), _layer_meta(new_layer)
+        result = diff_layers(old_layer, new_layer, prim, count)
     except Exception as exc:  # noqa: BLE001 - read-only
         return {"ok": False, "error": f"Could not read the files: {type(exc).__name__}: {exc}"[:400]}
     finally:
         shutil.rmtree(temp, ignore_errors=True)
+    return {"ok": True, "read_only": True, "old": os.path.basename(old_path), "new": os.path.basename(new_path),
+            **result}
+
+
+def diff_layers(old_layer: Any, new_layer: Any, prim: Any = None, count: int = 80) -> dict[str, Any]:
+    """The spec-by-spec plain-sentence diff of two open Sdf layers (shared by file_diff_explain and
+    save_preflight, which compares the open, unsaved layer with its file on disk)."""
+    old_specs, new_specs = _collect(old_layer), _collect(new_layer)
+    old_meta, new_meta = _layer_meta(old_layer), _layer_meta(new_layer)
     rows: list[dict[str, str]] = []
     for key in sorted(set(old_meta) | set(new_meta)):
         if old_meta.get(key) != new_meta.get(key):
@@ -326,7 +334,6 @@ def file_diff_explain(old_path: str, new_path: Any = None, prim: Any = None, lim
     plain = ("The two files are the same to USD (only formatting may differ)" if not real else
              f"{real} change(s): {added} added, {changed} changed, {removed} removed") + (
         " (plus the app's own saved view)." if app_view else ".")
-    return {"ok": True, "read_only": True, "old": os.path.basename(old_path), "new": os.path.basename(new_path),
-            "plain": plain, "changes": rows[:count], "shown": min(count, len(rows)), "total": len(rows),
+    return {"plain": plain, "real_changes": real, "app_view_lines": len(app_view), "changes": rows[:count], "shown": min(count, len(rows)), "total": len(rows),
             "specs_compared": len(set(old_specs) | set(new_specs)),
             "note": "Compared spec by spec as USD reads them: number formatting and spec order do not count."}

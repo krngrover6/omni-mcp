@@ -139,3 +139,94 @@ def risky_step_check(stage: Any, step: str = "scene optimizer") -> dict[str, Any
             "do_this_first": first, "way_back": way_back, "seen_before": known,
             "asset_warnings": check["warnings"],
             "plain": first + (" " + known if known else "") + " " + way_back}
+
+
+PREFLIGHT_LIMIT_MB = 40.0
+
+
+def save_preflight(stage: Any, limit: Any = 12) -> dict[str, Any]:
+    """Read-only, before Ctrl+S: for every changed file the open scene uses, EXACTLY what a save would write, in
+    plain sentences (spec by spec against the file on disk: 'Ball radius was 30, now 90', 'new prim /World/Lamp',
+    'material binding now Carpaint_02'), so you save on purpose. Flags a save that would rewrite a referenced asset
+    (a CAD master, a machine file), changes that are only the app's own view, and files that are marked changed but
+    identical. limit = sentences shown per file (3-60)."""
+    from .file_diff import diff_layers
+
+    try:
+        count = max(3, min(int(limit), 60))
+    except (TypeError, ValueError):
+        count = 12
+    roles = _roles(stage)
+    files, warnings = [], []
+    for layer in stage.GetUsedLayers():
+        role = roles.get(layer.identifier, "referenced/payloaded asset")
+        if not layer.dirty or role == "session layer":
+            continue
+        if layer.anonymous:
+            if role == "scene file":
+                files.append({"file": "(new scene, never saved)", "role": role, "verdict": "needs Save As",
+                              "plain": "This scene has no file yet: Ctrl+S asks for a name (Save As) and writes "
+                                       "everything in it."})
+            continue
+        row: dict[str, Any] = {"file": layer.GetDisplayName(), "path": layer.realPath, "role": role}
+        path = layer.realPath
+        if not path or not os.path.isfile(path):
+            row.update(verdict="new file", plain="Not on disk yet: a save creates it.")
+            files.append(row)
+            continue
+        size_mb = os.path.getsize(path) / 1e6
+        if size_mb > PREFLIGHT_LIMIT_MB:
+            row.update(verdict="not compared", plain=f"{size_mb:.0f} MB on disk: too big to compare here.")
+            if role == "referenced/payloaded asset":
+                warnings.append(f"{row['file']} ({size_mb:.0f} MB) is an asset your scene points to and is marked "
+                                "changed: a save would REWRITE it. Usually you did not mean to edit it.")
+            files.append(row)
+            continue
+        try:
+            from pxr import Sdf
+
+            saved = Sdf.Layer.OpenAsAnonymous(path)
+            diff = diff_layers(saved, layer, None, count)
+        except Exception as exc:  # noqa: BLE001 - read-only; one unreadable file must not hide the others
+            row.update(verdict="not compared", plain=f"compare failed: {type(exc).__name__}: {exc}"[:300])
+            files.append(row)
+            continue
+        real, app_view = diff["real_changes"], diff["app_view_lines"]
+        if not real and not app_view:
+            row.update(verdict="identical", plain="Marked changed, but USD sees no difference: nothing new to save.")
+        elif not real:
+            row.update(verdict="app view only",
+                       plain="Only the app's own camera/viewport settings changed: you edited nothing here.")
+        else:
+            row.update(verdict="real changes", plain=diff["plain"],
+                       changes=[change["plain"] for change in diff["changes"] if change["change"] != "app_view"],
+                       more=max(0, diff["total"] - diff["shown"]))
+            if role == "referenced/payloaded asset":
+                warnings.append(f"{row['file']} is an asset brought in by a reference/payload: a save would write "
+                                f"{real} change(s) INTO that asset file. If you meant to change only your scene, put "
+                                "the change in your own layer instead (an over), or make a .bak copy first.")
+        files.append(row)
+        if len(files) >= MAX_LISTED:
+            break
+    writes = [row for row in files if row.get("verdict") in ("real changes", "new file", "needs Save As")]
+    if not files:
+        plain = "Nothing is marked changed: Ctrl+S has nothing to write."
+    elif not writes:
+        plain = "No real changes: files are only marked changed (or hold the app's own view). Saving is not needed."
+    else:
+        def said(row: dict[str, Any]) -> str:
+            changes = row.get("changes") or []
+            if changes and len(changes) <= 2 and not row.get("more"):
+                return f"{row['file']}: " + " ".join(changes)
+            return f"{row['file']} ({row['plain'].rstrip('.')})"
+
+        plain = "A save would write: " + "; ".join(said(row).rstrip(".") for row in writes[:5]) + "."
+    if warnings:
+        plain += " CAREFUL: " + warnings[0]
+    return {"ok": True, "read_only": True, "files": files, "files_that_would_change": len(writes),
+            "warnings": warnings, "plain": plain,
+            "next_step": ("Make a .bak copy of the asset (or move your edit into your own layer) before saving."
+                          if warnings else "If every sentence is what you meant, save (Ctrl+S)." if writes else
+                          "Nothing to do."),
+            "how_to_read": "role 'scene file'/'sublayer' = your own files; 'referenced/payloaded asset' = another "
+                           "file your scene points to. Each sentence = one spec that differs from the file on disk."}
