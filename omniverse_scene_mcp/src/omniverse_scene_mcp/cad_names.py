@@ -201,8 +201,10 @@ def cad_display_names(stage: Any, root_path: Any = None, overwrite: Any = False,
             "examples": [{"path": str(p.GetPath()), "displayName": r} for p, r in todo[:12]],
             "skipped_inside_instances": "Prims inside instances are skipped (shared, cannot be edited one by one)."}
     if not todo:
-        return {"ok": True, "dry_run": dry_run is not False, "written": False, **plan,
-                "plain": "Nothing to write: every tn__ prim already has a readable displayName."}
+        plain = ("Nothing to write: this scene has no tn__ (encoded CAD) names at all."
+                 if not scan.get("encoded_names") else
+                 "Nothing to write: every tn__ prim already has a readable displayName.")
+        return {"ok": True, "dry_run": dry_run is not False, "written": False, **plan, "plain": plain}
     warnings = []
     if target == stage.GetSessionLayer():
         warnings.append("The edit target is the SESSION layer: the names would not be saved.")
