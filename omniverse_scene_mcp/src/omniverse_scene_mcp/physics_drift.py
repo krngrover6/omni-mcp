@@ -37,25 +37,40 @@ def _yaw_deg(matrix_rows: list[list[float]], up: str) -> float:
 
 def analyse_track(samples: list[dict[str, Any]], up: str = "Z", mpu: float = 1.0) -> dict[str, Any]:
     """samples: [{'frame': n, 'position': [x, y, z], 'rows': 4x4 world matrix rows}] in stage units.
-    'Straight ahead' is the body's heading at the START (its local X axis, or -X if the car drove that way), which
-    is what a driver aims along; sideways = distance off that line at the end, max_sideways = the most along the way."""
+    'Straight ahead' is the body's heading at the START (whichever of its own ground-plane axes, +/-, the car moved
+    along: cars are modelled facing X or Y), which is what a driver aims along; sideways = distance off that line at the end, max_sideways = the most along the way."""
     if len(samples) < 2:
         return {"ok": False, "error": "need at least two samples"}
     ground = (0, 1) if up == "Z" else (0, 2)
     p0, p1 = samples[0]["position"], samples[-1]["position"]
-    start_yaw = _yaw_deg(samples[0]["rows"], up)
-    end_yaw = _yaw_deg(samples[-1]["rows"], up)
-    turn = (end_yaw - start_yaw + 180.0) % 360.0 - 180.0
     dx = (p1[ground[0]] - p0[ground[0]]) * mpu
     dy = (p1[ground[1]] - p0[ground[1]]) * mpu
     travelled = math.hypot(dx, dy)
-    # The body's start heading as the "straight ahead" line (local X or -X, whichever the car actually moved along).
-    heading = math.radians(start_yaw)
-    fx, fy = math.cos(heading), math.sin(heading)
+    # "Straight ahead" = the body's start axis the car actually moved along. Cars are modelled facing X, Y or Z, and
+    # imports are often rotated (Sketchfab Y-up model under a rotateX 90: forward = local Z, found live on the
+    # Toyota), so try all 3 local axes, skip the ones pointing mostly up, take the one best lined up with the travel.
+    rows0 = samples[0]["rows"]
+    candidates = []
+    for index in range(3):
+        full = math.sqrt(sum(rows0[index][k] ** 2 for k in range(3)))
+        ax, ay = rows0[index][ground[0]], rows0[index][ground[1]]
+        length = math.hypot(ax, ay)
+        if full > 1e-12 and length > 0.7 * full:  # lies (mostly) flat on the ground
+            candidates.append((index, ax / length, ay / length))
+    if not candidates:
+        return {"ok": False, "error": "none of the body's axes lies flat on the ground: cannot tell its heading"}
+    axis_index, fx, fy = max(candidates, key=lambda c: abs(dx * c[1] + dy * c[2]))
+    axis_name = "XYZ"[axis_index]
+
+    def _heading(rows: list[list[float]]) -> float:
+        return math.degrees(math.atan2(rows[axis_index][ground[1]], rows[axis_index][ground[0]]))
+
+    turn = (_heading(samples[-1]["rows"]) - _heading(rows0) + 180.0) % 360.0 - 180.0
     if up != "Z":
-        fx, fy = math.cos(heading), -math.sin(heading)
+        turn = -turn  # X-Z plane seen from +Y: keep + = turning left, as before
     forward = dx * fx + dy * fy
-    if forward < 0:  # the car drives along local -X: flip the reference so 'forward' is positive
+    flipped = forward < 0
+    if flipped:  # the car drives along the axis's minus side: flip the reference so 'forward' is positive
         fx, fy, forward = -fx, -fy, -forward
     sideways = -dx * fy + dy * fx  # + = to the left of the start heading (right-handed, up axis towards you)
     max_side = 0.0
@@ -75,7 +90,8 @@ def analyse_track(samples: list[dict[str, Any]], up: str = "Z", mpu: float = 1.0
         side_word = "LEFT" if sideways > 0 else "RIGHT"
         verdict = (f"Pulls {side_word}: {abs(sideways):.3f} m sideways after {forward:.2f} m "
                    f"({abs(per_metre) * 100:.1f} cm per metre), heading turned {turn:+.1f} deg.")
-    return {"ok": True, "forward_m": round(forward, 3), "sideways_m": round(sideways, 3),
+    return {"ok": True, "forward_axis": ("-" if flipped else "+") + axis_name + " (the body's own axis it drove along)",
+            "forward_m": round(forward, 3), "sideways_m": round(sideways, 3),
             "max_sideways_m": round(max_side, 3), "drift_cm_per_m": round(per_metre * 100, 2) if per_metre else None,
             "heading_change_deg": round(turn, 2), "height_change_m": round(height_change, 3),
             "travelled_m": round(travelled, 3), "verdict": verdict,

@@ -52,3 +52,7 @@ def test_offset_mass_speed_and_missing_centre_of_mass_are_found():
     assert "r_1 / r_02: not mirror images: 25.0 mm" in text and "12.5 mm off the body centre along X" in text, text
     assert "mass 25.0 vs 30.0" in text and "different speeds" in text and "no centre of mass authored" in text
     assert features.FEATURES["vehicle_symmetry_check"].mutates is False
+    # The suggested centre of mass sits over the wheel pairs' middle: right +0.95, left -0.925 -> +12.5 mm on X.
+    com = result["suggested_centre_of_mass"]
+    assert abs(com["value_local"][0] - 0.0125) < 1e-3 and com["world_m"][0] == 0.0125, com
+    assert "Try Mass > Center of Mass" in text

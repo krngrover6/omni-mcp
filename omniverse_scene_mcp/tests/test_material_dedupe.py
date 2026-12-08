@@ -113,6 +113,19 @@ def test_drift_maths_left_right_straight_and_reverse():
     # centimetre stage: 1000 units = 10 m
     cm = physics_drift.analyse_track([_sample(0, 0, 0, 0), _sample(240, 1000, 50, 0)], mpu=0.01)
     assert cm["forward_m"] == 10.0 and cm["sideways_m"] == 0.5
+    # Found live on the Toyota (2026-12-08): a car modelled facing local Y. Driving 10 m along Y must count as
+    # FORWARD (it was reported as 24 m "sideways"); 0.3 m towards +X is to its right.
+    along_y = physics_drift.analyse_track([_sample(0, 0, 0, 0), _sample(240, 0.3, 10, 0)])
+    assert along_y["forward_m"] == 10.0 and along_y["sideways_m"] == -0.3, along_y
+    assert along_y["forward_axis"].startswith("+Y") and along_y["verdict"].startswith("Pulls RIGHT")
+    minus_y = physics_drift.analyse_track([_sample(0, 0, 0, 0), _sample(240, 0, -8, 0)])
+    assert minus_y["forward_m"] == 8.0 and minus_y["forward_axis"].startswith("-Y")
+    # The real Toyota: Sketchfab Y-up model under rotateX 90 + scale 0.01, so local Y points UP and local Z = world -Y.
+    rotated = [[0.01, 0, 0, 0], [0, 0, 0.01, 0], [0, -0.01, 0, 0], [0, 0, 0.5, 1]]
+    toyota = physics_drift.analyse_track([{"frame": 0, "position": [0, 0, 0.5], "rows": rotated},
+                                          {"frame": 240, "position": [0.3, -10, 0.5], "rows": rotated}])
+    assert toyota["forward_axis"].startswith("+Z") and toyota["forward_m"] == 10.0, toyota
+    assert toyota["sideways_m"] == 0.3 and toyota["heading_change_deg"] == 0.0, toyota
 
 
 def test_drift_test_without_kit_says_so():

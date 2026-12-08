@@ -58,6 +58,40 @@ def _differs(a: Any, b: Any) -> bool:
     return abs(a - b) > REL_TOL * max(abs(a), abs(b), 1e-9)
 
 
+COM_ABOVE_WHEEL_CENTRES_M = 0.1  # rule of thumb: a car's centre of mass sits a little above its wheel centres
+
+
+def _suggest_centre_of_mass(main: Any, cache: Any, joints: list, rows: list, side: int, up: str, mpu: float,
+                            centre: list) -> dict[str, Any] | None:
+    """A centre of mass to TRY: over the middle of the wheel pairs (sideways), a little above the wheel centres,
+    at the body origin along the length, written in the BODY'S OWN axes and units. physics:centerOfMass is local:
+    on a rotated/scaled import (Sketchfab Y-up model under rotateX 90, scale 0.01: the Toyota) '0, 0, height' is
+    wrong; found live 2026-12-08, where the wheel-centred value cut the drift 71% (physics_drift_compare)."""
+    from pxr import Gf
+
+    if not rows or not joints:
+        return None
+    up_index = "XYZ".index(up) if up in "XYZ" else 2
+    point = list(centre)
+    point[side] = centre[side] + sum(r["offset_from_body_centre_mm"] for r in rows) / len(rows) / 1000.0
+    point[up_index] = sum(j["position_m"][up_index] for j in joints) / len(joints) + COM_ABOVE_WHEEL_CENTRES_M
+    world = Gf.Vec3d(*[v / mpu for v in point])
+    matrix = cache.GetLocalToWorldTransform(main)
+    if abs(matrix.GetDeterminant()) < 1e-18:
+        return None
+    local = matrix.GetInverse().Transform(world)
+    value = [round(v, 3) for v in local]
+    rotated = any(abs(matrix.ExtractRotationMatrix()[i][j] - (1.0 if i == j else 0.0)) > 1e-3
+                  for i in range(3) for j in range(3))
+    return {"value_local": value,
+            "world_m": [round(v, 4) for v in point],
+            "why": f"centred over the wheel pairs along {'XYZ'[side]}, {COM_ABOVE_WHEEL_CENTRES_M} m above the "
+                   "wheel centres, in the body's own axes" + (" (this body is rotated/scaled: '0, 0, height' would "
+                                                             "be wrong here)" if rotated else ""),
+            "test_it": "physics_drift_compare(body=..., fixes=[{'name': 'suggested CoM', 'set': "
+                       "{'<body>.physics:centerOfMass': value_local}}]) measures it without saving."}
+
+
 def vehicle_symmetry_check(stage: Any, root: Any = None) -> dict[str, Any]:
     """Read-only: pair every revolute-joint wheel (and steering knuckle) with its mirror partner and compare the two
     sides: position mirrored about the body, mass, tyre collider radius, drive stiffness/damping/maxForce/target
@@ -155,14 +189,19 @@ def vehicle_symmetry_check(stage: Any, root: Any = None) -> dict[str, Any]:
         for text in row["differences"]:
             findings.append(f"{name}: {text}")
         rows.append(row)
+    suggested = None
     if main is not None:
+        suggested = _suggest_centre_of_mass(main, cache, joints, rows, side, up, mpu, centre)
         mass_api = UsdPhysics.MassAPI(main) if main.HasAPI(UsdPhysics.MassAPI) else None
         com = mass_api.GetCenterOfMassAttr().Get() if mass_api else None
         if com is None or any(math.isinf(v) for v in com):
+            hint = (f"Try Mass > Center of Mass = {suggested['value_local']} ({suggested['why']})." if suggested
+                    else "Set Mass > Center of Mass to test.")
             findings.append(f"{main.GetName()}: no centre of mass authored, so PhysX computes it from the body's "
-                            "collision shapes; an off-centre or one-sided collider then pulls the car to one side. "
-                            "Set Mass > Center of Mass (e.g. 0, 0, height) to test.")
+                            f"collision shapes; an off-centre or one-sided collider then pulls the car to one side. "
+                            f"{hint}")
     return {"ok": True, "read_only": True, "up_axis": up, "sideways_axis": "XYZ"[side], "main_body": main_path,
+            "suggested_centre_of_mass": suggested,
             "joints": len(joints), "pairs": rows, "findings": findings[:30],
             "plain": (f"{len(findings)} left/right difference(s) found; the first: {findings[0]}" if findings
                       else "Left and right match: positions mirror, masses, tyres and drives are equal.")}
