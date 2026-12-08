@@ -97,15 +97,33 @@ def _save_calibration(data: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+SLOPE_RANGE = (0.5, 3.0)
+
+
 def calibration_factor(gpu_name: str | None) -> dict[str, Any] | None:
-    """Median measured/estimated ratio for this GPU from gpu_calibrate samples, or None."""
+    """This GPU's model from gpu_calibrate samples: real rise = overhead_mb + slope x estimated scene MB.
+    A plain ratio was WRONG (found 2026-12-08): Nova's one sample (124 MB estimated, 624 MB real) made x5, which put
+    the factory at 24 GB although it opened on this 6 GB laptop; most of that rise is a fixed per-scene cost
+    (shaders, render buffers). One sample (or samples of similar size) -> slope 1 + median overhead; samples that
+    differ in size by 3x or more -> a least-squares slope (kept within 0.5..3) and the median remaining overhead."""
     if not gpu_name:
         return None
-    samples = [s for s in _load_calibration().get("samples", []) if s.get("gpu") == gpu_name and s.get("factor")]
+    samples = [s for s in _load_calibration().get("samples", [])
+               if s.get("gpu") == gpu_name and s.get("estimate_mb") and s.get("rise_mb") is not None]
     if not samples:
         return None
-    factor = statistics.median(float(s["factor"]) for s in samples)
-    return {"factor": round(factor, 2), "samples": len(samples), "gpu": gpu_name}
+    xs = [float(s["estimate_mb"]) for s in samples]
+    ys = [float(s["rise_mb"]) for s in samples]
+    slope = 1.0
+    if len(samples) >= 2 and max(xs) >= 3 * min(xs):
+        mean_x, mean_y = statistics.fmean(xs), statistics.fmean(ys)
+        spread = sum((x - mean_x) ** 2 for x in xs)
+        if spread > 0:
+            slope = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys)) / spread
+        slope = min(max(slope, SLOPE_RANGE[0]), SLOPE_RANGE[1])
+    overhead = max(0.0, statistics.median(y - slope * x for x, y in zip(xs, ys)))
+    return {"overhead_mb": round(overhead), "slope": round(slope, 2), "samples": len(samples), "gpu": gpu_name,
+            "model": "real rise = overhead_mb + slope x estimated scene MB"}
 
 
 def _scene_estimate_mb(stage: Any) -> float:
@@ -166,7 +184,7 @@ def gpu_calibrate(stage: Any, step: str = "show", note: str = "") -> dict[str, A
     factor = calibration_factor(measured["gpu"])
     return {"ok": True, "sample": sample, "factor_now": factor, "file": str(_calibration_path()),
             "plain": f"{sample['scene']}: estimated {estimate:.0f} MB, the GPU really rose {rise} MB (x{sample['factor']}). "
-                     f"scene_gpu_budget now multiplies scene estimates on this GPU by x{factor['factor']} "
+                     f"scene_gpu_budget now adds {factor['overhead_mb']} MB fixed + x{factor['slope']} of the scene "
                      f"({factor['samples']} sample(s))."}
 
 
@@ -228,8 +246,9 @@ def scene_gpu_budget(stage: Any, budget_gb: Any = None, root_path: Any = None,
         texture_mb, texture_top, missing_textures = 0.0, [], 0
     geometry_mb = geometry / 1e6
     calibration = calibration_factor(measured["gpu"] if measured else None) if calibrated is not False else None
-    scene_factor = calibration["factor"] if calibration else 1.0
-    total = BASE_APP_MB + (geometry_mb + texture_mb) * scene_factor
+    slope = calibration["slope"] if calibration else 1.0
+    overhead = calibration["overhead_mb"] if calibration else 0.0
+    total = BASE_APP_MB + overhead + (geometry_mb + texture_mb) * slope
     share = total / budget_mb
     verdict = ("fits" if share < 0.7 else "tight" if share < 0.9 else "too big")
     fixes = []
@@ -250,7 +269,8 @@ def scene_gpu_budget(stage: Any, budget_gb: Any = None, root_path: Any = None,
              f"Geometry ~{geometry_mb:.0f} MB ({triangles / 1e6:.1f} M triangles in {meshes} meshes), textures "
              f"~{texture_mb:.0f} MB, the app itself ~{BASE_APP_MB / 1024:.1f} GB.")
     if calibration:
-        plain += (f" Scene part x{scene_factor} from {calibration['samples']} real measurement(s) on this GPU "
+        plain += (f" Plus {overhead} MB fixed per-scene cost, scene part x{slope}, from {calibration['samples']} real "
+                  f"measurement(s) on this GPU "
                   "(gpu_calibrate).")
     if unloaded:
         plain += f" {len(unloaded)} payload(s) are unloaded and not counted (loading them adds more)."
@@ -267,5 +287,5 @@ def scene_gpu_budget(stage: Any, budget_gb: Any = None, root_path: Any = None,
             "unloaded_payloads": unloaded[:20], "biggest_textures": texture_top,
             "missing_textures": missing_textures, "gpu_now": measured, "fixes": fixes, "plain": plain,
             "how_sure": "An estimate from rules of thumb (vertex 32 B, triangle 12 B + 64 B BVH, app base 1.5 GB)"
-                        + (", scaled by this GPU's measured factor. " if calibration else ". ") +
+                        + (", plus this GPU's measured per-scene cost. " if calibration else ". ") +
                         "Path tracing, many lights and physics need more; compare with gpu_now while the scene is open."}

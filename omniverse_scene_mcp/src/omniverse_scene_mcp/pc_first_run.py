@@ -128,7 +128,7 @@ def pc_first_run(workspace: Any = None, old_root: Any = None) -> dict[str, Any]:
                          f"pc_path_fix(old_root='{old_root}') previews the fix; dry_run=False applies it (.bak first)."))
     calibration = gpu_budget.calibration_factor(gpu["gpu"]) if gpu else None
     rows.append(_row("GPU calibration", "ok" if calibration else "warn",
-                     f"x{calibration['factor']} from {calibration['samples']} sample(s)" if calibration
+                     f"+{calibration['overhead_mb']} MB per scene, x{calibration['slope']} ({calibration['samples']} sample(s))" if calibration
                      else "none for this GPU yet",
                      "gpu_calibrate(step='empty') on an empty stage, open a real scene, gpu_calibrate(step='scene')."))
     order = {"missing": 0, "warn": 1, "ok": 2}

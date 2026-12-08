@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 from pathlib import Path
 
@@ -141,11 +142,20 @@ def test_gpu_calibrate_learns_a_factor_per_gpu():
         estimate = done["sample"]["estimate_mb"]
         assert done["ok"] and abs(done["sample"]["factor"] - round(150 / estimate, 2)) < 0.02, done
         budget = gpu_budget.scene_gpu_budget(stage, budget_gb=6)
-        assert budget["calibration"]["factor"] == done["factor_now"]["factor"]
+        # one sample: slope 1 + a fixed overhead (rise - estimate), so the same scene comes out at base + rise
+        assert budget["calibration"]["slope"] == 1.0, budget["calibration"]
         assert abs(budget["estimate_mb"] - (gpu_budget.BASE_APP_MB + 150)) < 15, budget
-        assert "real measurement" in budget["plain"]
-        assert gpu_budget.gpu_calibrate(stage)["samples"]
+        assert "real" in budget["plain"] and gpu_budget.gpu_calibrate(stage)["samples"]
     finally:
         gpu_budget.gpu_now = real
+    # The Nova lesson: one small scene must NOT become a x5 multiplier for a 20x bigger factory.
+    calib = Path(os.environ[gpu_budget.CALIBRATION_ENV])
+    calib.write_text(json.dumps({"samples": [{"gpu": "G", "estimate_mb": 124, "rise_mb": 624}]}), encoding="utf-8")
+    model = gpu_budget.calibration_factor("G")
+    assert model["slope"] == 1.0 and model["overhead_mb"] == 500, model
+    calib.write_text(json.dumps({"samples": [{"gpu": "G", "estimate_mb": 100, "rise_mb": 600},
+                                             {"gpu": "G", "estimate_mb": 1000, "rise_mb": 1950}]}), encoding="utf-8")
+    model = gpu_budget.calibration_factor("G")
+    assert model["slope"] == 1.5 and model["overhead_mb"] == 450, model
     from omniverse_scene_mcp import features
     assert features.FEATURES["gpu_calibrate"].location == "stage"
