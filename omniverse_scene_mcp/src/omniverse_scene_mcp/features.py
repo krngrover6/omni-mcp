@@ -177,6 +177,7 @@ _add("exam_readiness", "exam_readiness", "local", "Exam prep")
 _add("pc_migration", "pc_migration_check", "local", "Health & connection", "pc_migration_check")
 _add("instance_help", "instance_edit_help", "stage", "Live insight")
 _add("vehicle_check", "vehicle_symmetry_check", "stage", "Live insight")
+_add("body_axes", "body_axes_explain", "stage", "Live insight")
 # Robot setup checks from the SO-100 arm livestream: gains + unit scale, articulation root, colliders + explode check.
 _add("robot_setup_check", "robot_gains_check robot_articulation_root_check robot_collision_check", "stage", "Robots")
 # The app's own clicks (menus, windows, actions, buttons), opening a scene and switching extensions: Kit only.

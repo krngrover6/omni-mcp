@@ -27,6 +27,32 @@ MAX_FRAMES = 1200
 SAMPLE_EVERY = 10
 
 
+AUTO_HEIGHT_STEPS_M = (0.0, -0.1, 0.1)
+
+
+def auto_fix_points(symmetry: dict[str, Any]) -> dict[str, Any]:
+    """From a vehicle_symmetry_check result: centre-of-mass points (WORLD metres) to try, the suggested one at 3
+    heights. The caller converts them into the body's own axes (centerOfMass is local; the Toyota lesson)."""
+    if not isinstance(symmetry, dict) or not symmetry.get("ok"):
+        return {"ok": False, "error": (symmetry or {}).get("error") if isinstance(symmetry, dict) else
+                "vehicle_symmetry_check failed"}
+    suggested = symmetry.get("suggested_centre_of_mass") or {}
+    world = suggested.get("world_m")
+    up = str(symmetry.get("up_axis") or "Z")
+    if not isinstance(world, list) or len(world) != 3:
+        return {"ok": False, "error": "vehicle_symmetry_check found no main body / wheel pairs to centre on"}
+    up_index = "XYZ".index(up) if up in "XYZ" else 2
+    points = []
+    for step in AUTO_HEIGHT_STEPS_M:
+        point = list(world)
+        point[up_index] = round(point[up_index] + step, 4)
+        label = "suggested centre of mass" if step == 0 else f"suggested centre of mass {step:+.1f} m"
+        points.append((label, point))
+    return {"ok": True, "points": points,
+            "note": (f"Built from vehicle_symmetry_check: over the wheel pairs' middle ({suggested.get('why')}), "
+                     f"tried at 3 heights; values converted into the body's own axes.")}
+
+
 def _yaw_deg(matrix_rows: list[list[float]], up: str) -> float:
     """Heading (degrees) of the body's local X axis around the up axis."""
     x_axis = matrix_rows[0][:3]

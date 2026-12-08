@@ -109,6 +109,13 @@ def test_compare_runs_ranks_fixes_and_registration():
     # Only a baseline (re-measure after saving a fix, seen live on the Toyota): not "a run failed".
     alone = physics_drift.compare_runs([dict(runs[0], verdict="Pulls LEFT")])
     assert alone["plain"].startswith("Measured as it is") and "Pulls LEFT" in alone["plain"], alone
+    # fixes='auto': the suggested centre of mass at 3 heights (world metres; converted to body axes later).
+    auto = physics_drift.auto_fix_points({"ok": True, "up_axis": "Z", "suggested_centre_of_mass": {
+        "world_m": [0.0122, 0.0, 0.44], "why": "centred"}})
+    assert auto["ok"] and [p[1][2] for p in auto["points"]] == [0.44, 0.34, 0.54], auto
+    assert auto["points"][0][0] == "suggested centre of mass"
+    assert not physics_drift.auto_fix_points({"ok": True, "up_axis": "Z"})["ok"]
+    assert not physics_drift.auto_fix_points({"ok": False, "error": "x"})["ok"]
     assert "Kit not available" in physics_drift.session_try_apply({"/Car.x": 1})["message"]
     assert features.FEATURES["unused_cleanup"].mutates
     assert features.FEATURES["variant_preview_select"].location == "kit"

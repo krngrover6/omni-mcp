@@ -2097,6 +2097,24 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:400]}
 
+    def _auto_drift_fixes(body: str) -> dict:
+        """fixes='auto' for physics_drift_compare: ask the open app for vehicle_symmetry_check's suggested centre of
+        mass, try it at 3 heights, and convert each world point into the BODY's own axes (body_axes_explain)."""
+        from . import physics_drift
+
+        symmetry = _live_feature("vehicle_symmetry_check", {})
+        points = physics_drift.auto_fix_points(symmetry)
+        if not points.get("ok"):
+            return points
+        fixes = []
+        for name, world in points["points"]:
+            axes = _live_feature("body_axes_explain", {"path": body, "world_point_m": world})
+            local = (axes.get("world_to_local") or {}).get("local_value") if axes.get("ok") else None
+            if local is None:
+                return {"ok": False, "error": axes.get("error") or f"could not convert {world} into {body}'s axes"}
+            fixes.append({"name": name, "set": {f"{body}.physics:centerOfMass": local}})
+        return {"ok": True, "fixes": fixes, "note": points["note"]}
+
     async def _play_then_pause() -> dict:
         status = router._scene.simulation_status()
         if not status.get("stopped"):
@@ -2211,16 +2229,27 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
         return result
 
     @app.tool(name="physics_drift_compare")
-    async def physics_drift_compare(body: str, fixes: list | None = None, drives: dict | None = None,
+    async def physics_drift_compare(body: str, fixes: list | str | None = None, drives: dict | None = None,
                                     frames: int = 240, dry_run: bool = True) -> dict:
         """Isaac Sim, live: A/B-test vehicle fixes WITHOUT saving anything. Runs the straight-drive measurement
         (physics_drift_test) once as it is (baseline), then once per fix, and ranks them. fixes = [{'name': 'centre
         of mass', 'set': {'/Car/Body.physics:centerOfMass': [0, 0, 0.5]}}, ...] (up to 5; values go into the session
         layer BEFORE play, because PhysX reads masses and joint frames when the simulation starts; a missing
-        physics:mass / centerOfMass applies MassAPI there too). Each fix is put back after its run; the simulation
-        is stopped after every run (the car returns to its start). The simulation must be STOPPED to begin."""
+        physics:mass / centerOfMass applies MassAPI there too). centerOfMass is in the BODY's own axes: on a rotated/
+        scaled import use body_axes_explain, or fixes='auto': the tool asks vehicle_symmetry_check for a centre of
+        mass over the wheel pairs' middle and tries it at 3 heights, converted into the body's axes for you. Each fix
+        is put back after its run; the simulation is stopped after every run (the car returns to its start). The
+        simulation must be STOPPED to begin."""
         if not isinstance(body, str) or not body.startswith("/"):
             return _error("body must be the chassis prim path, e.g. '/World/Toyota/Body'", target="scene")
+        auto_note = None
+        if isinstance(fixes, str):
+            if fixes.strip().lower() != "auto":
+                return _error("fixes must be a list of fixes or the word 'auto'", target="scene")
+            built = await asyncio.to_thread(_auto_drift_fixes, body)
+            if not built.get("ok"):
+                return _error(built.get("error") or "could not build automatic fixes", target="scene")
+            fixes, auto_note = built["fixes"], built["note"]
         fixes = fixes or []
         if not isinstance(fixes, list) or len(fixes) > 5 or any(
                 not isinstance(f, dict) or not isinstance(f.get("set"), dict) or not f.get("set") for f in fixes):
@@ -2239,7 +2268,7 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
                           target="scene", simulation=status.get("message") or status)
         if dry_run is not False:
             return {"ok": True, "dry_run": True, "written": False, "target": "scene", "runs": runs_plan,
-                    "frames": frames, "drives": drives,
+                    "frames": frames, "drives": drives, **({"auto_fixes": auto_note} if auto_note else {}),
                     "note": ("Preview: dry_run=False runs these one after another (about a few seconds each); every "
                              "fix lives only in the session layer and is put back; nothing is saved.")}
 
@@ -2283,6 +2312,7 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
             runs.append(run)
         summary = physics_drift.compare_runs(runs)
         return {"ok": True, "dry_run": False, "written": False, "target": "scene", "runs": runs, **summary,
+                **({"auto_fixes": auto_note} if auto_note else {}),
                 "note": "Every fix was put back and the simulation stopped after each run. Nothing was saved."}
 
     @app.tool(name="variant_tour")
