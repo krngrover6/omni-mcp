@@ -1,0 +1,108 @@
+"""cad_name_decode / name_transcode, scene_gpu_budget and exam_readiness."""
+
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+
+from omniverse_scene_mcp import cad_names, exam_readiness, features
+
+# Pairs produced by NVIDIA's own encoder (usdex.core.getValidPrimName, Isaac Sim 6.1 omni.usdex.libs 2.3.0); the
+# first seven are also in usdex's own tests. The decoder was checked on 2,977 random names the same way.
+NVIDIA_PAIRS = {
+    "/": "tn__l0", "#": "tn__Z0", " ": "tn__W0", "1": "tn__1_", "1_mesh": "tn__1_mesh_", "1 mesh": "tn__1mesh_c5",
+    "カーテンウォール": "tn__sxB76l2Y5o0X16",
+    "Release 2021.1 Carter v2.0 ASM": "tn__Release20211Carterv20ASM_WPDKOkCO",
+    "Body Box Cover": "tn__BodyBoxCover_mC8", "Wheel Left-01": "tn__WheelLeft01_mBt4", "a  b": "tn__ab_Z22",
+    "ä": "tn__g6", "ß": "tn__b6", "0640276000_1_69": "tn__0640276000_1_69_", "": "tn__",
+}
+
+
+def test_names_decode_and_encode_exactly_like_nvidia():
+    for text, name in NVIDIA_PAIRS.items():
+        assert cad_names.encode_name(text) == name, text
+        assert cad_names.decode_name(name) == text, name
+    assert cad_names.encode_name("Body_Box") == "Body_Box"  # valid names stay as they are
+    assert cad_names.decode_name("Body_Box") is None and cad_names.decode_name("tn__ab_!!") is None
+    result = cad_names.name_transcode(names=["tn__BodyBoxCover_mC8", "Wheel Left-01"])
+    assert result["results"][0]["readable"] == "Body Box Cover"
+    assert result["results"][1]["prim_name"] == "tn__WheelLeft01_mBt4"
+    assert not cad_names.name_transcode()["ok"]
+
+
+def test_cad_name_decode_and_display_names_on_a_converted_robot():
+    try:
+        from pxr import Usd, UsdGeom
+    except ImportError:  # pragma: no cover
+        return
+    from omniverse_scene_mcp.undo import UndoStack
+
+    stage = Usd.Stage.CreateInMemory()
+    UsdGeom.Xform.Define(stage, "/World")
+    asm = UsdGeom.Xform.Define(stage, "/World/tn__Release20211Carterv20ASM_WPDKOkCO").GetPrim()
+    asm.SetMetadata("displayName", "Release 2021.1 Carter v2.0 ASM")
+    for i in range(3):
+        UsdGeom.Xform.Define(stage, f"/World/tn__Release20211Carterv20ASM_WPDKOkCO/"
+                                    f"{cad_names.encode_name(f'PEM FHS-M4-12 {i}')}")
+    scan = cad_names.cad_name_decode(stage)
+    assert scan["encoded_names"] == 4 and scan["without_displayName"] == 3, scan
+    assert {"part": "PEM FHS-M4-12", "times": 3} in scan["most_repeated_parts"], scan
+    stack = UndoStack()
+    preview = cad_names.cad_display_names(stage, undo_stack=stack)
+    assert preview["dry_run"] and preview["would_write"] == 3, preview
+    done = cad_names.cad_display_names(stage, undo_stack=stack, dry_run=False)
+    assert done["wrote"] == 3, done
+    bolt = stage.GetPrimAtPath(f"/World/tn__Release20211Carterv20ASM_WPDKOkCO/{cad_names.encode_name('PEM FHS-M4-12 0')}")
+    assert bolt.GetMetadata("displayName") == "PEM FHS-M4-12 0"
+    stack.undo_last(stage=stage, dry_run=False)
+    assert not bolt.HasAuthoredMetadata("displayName")
+    assert features.FEATURES["cad_display_names"].mutates and not features.FEATURES["cad_name_decode"].mutates
+
+
+def test_gpu_budget_counts_prototypes_once_and_names_the_costly_payload():
+    try:
+        from pxr import Gf, Usd, UsdGeom
+    except ImportError:  # pragma: no cover
+        return
+    from omniverse_scene_mcp import gpu_budget
+
+    folder = Path(tempfile.mkdtemp())
+    part = Usd.Stage.CreateNew(str(folder / "part.usda"))
+    UsdGeom.Xform.Define(part, "/P")
+    mesh = UsdGeom.Mesh.Define(part, "/P/M")
+    mesh.CreatePointsAttr([Gf.Vec3f(i, 0, 0) for i in range(4000)])
+    mesh.CreateFaceVertexCountsAttr([3] * 2000)
+    mesh.CreateFaceVertexIndicesAttr([i % 4000 for i in range(6000)])
+    part.SetDefaultPrim(part.GetPrimAtPath("/P"))
+    part.Save()
+    stage = Usd.Stage.CreateInMemory()
+    for i in range(10):
+        prim = stage.DefinePrim(f"/World/Copy_{i}")
+        prim.GetReferences().AddReference(str(folder / "part.usda"))
+        prim.SetInstanceable(True)
+    stage.DefinePrim("/World/Machine").GetPayloads().AddPayload(str(folder / "part.usda"))
+    result = gpu_budget.scene_gpu_budget(stage, budget_gb=6)
+    one = 4000 * 32 + 2000 * (12 + gpu_budget.BVH_BYTES_PER_TRIANGLE)
+    # 10 instances share ONE prototype + the payloaded copy = 2 meshes, not 11.
+    assert result["meshes"] == 2 and result["triangles"] == 4000, result
+    assert result["parts_mb"]["geometry"] == round(2 * one / 1e6), result["parts_mb"]
+    assert result["payloads_by_cost"][0]["payload"] == "/World/Machine"
+    assert result["verdict"] == "fits" and result["budget_mb"] == 6144
+    tiny = gpu_budget.scene_gpu_budget(stage, budget_gb=1.6)
+    assert tiny["verdict"] in ("tight", "too big") and tiny["fixes"], tiny
+
+
+def test_exam_readiness_maps_note_headings_to_objectives():
+    folder = Path(tempfile.mkdtemp())
+    (folder / "composition-arcs").mkdir()
+    (folder / "composition-arcs" / "index.html").write_text(
+        "<h2>Your lessons</h2><h2 class='big'>LIVERPS strength order</h2><h2>Variant sets: menus and selections</h2>",
+        encoding="utf-8")
+    (folder / "isaac-car").mkdir()
+    (folder / "isaac-car" / "index.html").write_text("<h2>Variant sets everywhere</h2>", encoding="utf-8")
+    result = exam_readiness.exam_readiness(notes_root=str(folder))
+    assert result["ok"] and result["ideas_read"] == 2 and result["notes_pages"] == ["composition-arcs"], result
+    assert 0 < result["objectives_covered"] < result["objectives_total"]
+    assert 0 < result["exam_share_covered_pct"] < 100
+    assert result["blank_objectives"] and result["next_steps"]
+    assert features.FEATURES["exam_readiness"].location == "local"

@@ -169,6 +169,12 @@ _add("asset_edit", "material_replace asset_repoint material_bind_pattern", "stag
 _add("asset_audit", "texture_check units_check", "stage", "Live insight")
 _add("save_check", "save_check risky_step_check save_preflight", "stage", "Live insight")
 _add("instance_opportunities", "instance_opportunities", "stage", "Live insight")
+_add("gpu_budget", "scene_gpu_budget", "stage", "Live insight")
+_add("cad_names", "cad_name_decode", "stage", "Live insight")
+_add("cad_names", "cad_display_names", "stage", "Scene: change safely", "cad_display_names")
+_add("cad_names", "name_transcode", "local", "Knowledge & docs")
+_add("exam_readiness", "exam_readiness", "local", "Exam prep")
+_add("pc_migration", "pc_migration_check", "local", "Health & connection", "pc_migration_check")
 _add("instance_help", "instance_edit_help", "stage", "Live insight")
 _add("vehicle_check", "vehicle_symmetry_check", "stage", "Live insight")
 # Robot setup checks from the SO-100 arm livestream: gains + unit scale, articulation root, colliders + explode check.
