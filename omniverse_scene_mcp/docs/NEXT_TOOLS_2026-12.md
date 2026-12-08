@@ -31,3 +31,19 @@ Ordered by value. Each one comes from something seen live or from a real gap.
 
 Done so far today: name_transcode, cad_name_decode, cad_display_names, scene_gpu_budget, exam_readiness,
 pc_migration_check, save_preflight (live), drift axis fix + CoM suggestion (live, Toyota fixed and saved).
+
+## Ideas 20-27 (asked 2026-12-09)
+
+| # | Tool | Why |
+|---|------|-----|
+| 20 | `scene_checkpoint` (+ `_list`, `_restore`) | DONE 2026-12-09: Scene Optimizer could not be undone; save point of the layer texts, restore in memory (preview first) |
+| 21 | `click_python` | DONE 2026-12-09: the USD Python for what the clicks did since click_snapshot (replay test = same scene) |
+| 22 | `auto_flashcards` | wrong quiz / say-back answers become flashcards by themselves |
+| 23 | `homework_check(session=7, part=2)` | conveyor homework (5 objects, stop 5 s at a point) |
+| 24 | `portfolio_capture` | turntable GIF/video of the user's own projects for CV / interviews |
+| 25 | `pc_benchmark` | load time, FPS RTX vs path traced, GPU use: laptop vs new PC |
+| 26 | `variant_speed_test` | time each variant switch (values fast, references slow) |
+| 27 | `scene_story` | a whole unknown scene explained in plain words (first BMW day) |
+
+#6 DONE 2026-12-09: `exam_lab` / `exam_lab_check`, 10 labs (2.1-2.5, 6.2 x3, 6.4 x2), each fails first and passes
+with its own Python solution (tests).
