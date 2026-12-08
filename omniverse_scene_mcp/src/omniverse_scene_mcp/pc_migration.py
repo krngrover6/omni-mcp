@@ -30,7 +30,9 @@ _TEXT_FILES = (".ps1", ".bat", ".cmd", ".json", ".toml", ".kit", ".yaml", ".yml"
 _USD = (".usd", ".usda", ".usdc")
 _SKIP_DIRS = {".git", "__pycache__", "_build", "node_modules", ".python-installer", "bowerbot-venv", "extscache",
               "isaacsim-6.0.1", "isaacsim-6.1.0", "isaacsim-assets-6.1.0", "kit-app-template", "kit-usd-agents",
-              "LearnOpenUSD-main", "tmp", "output", "_old", ".venv", "venv"}
+              "LearnOpenUSD-main", "tmp", "output", "_old", ".venv", "venv",
+              # test fixtures and CI files hold made-up paths on purpose: nothing to fix there
+              "tests", ".github"}
 _REINSTALL = {
     "isaacsim-6.1.0": "Isaac Sim 6.1 install: download/install it on the PC instead of copying (driver-specific caches).",
     "isaacsim-6.0.1": "Old Isaac Sim 6.0.1: only copy if you still use it.",
