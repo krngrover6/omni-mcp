@@ -19,11 +19,21 @@ labelled as an estimate: real use depends on the renderer settings. Read-only.
 
 from __future__ import annotations
 
+import json
+import os
 import shutil
+import statistics
 import subprocess
+import time
+from pathlib import Path
 from typing import Any
 
 BASE_APP_MB = 1500.0  # Kit + RTX real-time with an empty stage on this laptop (rule of thumb)
+# Calibration (2026-12-08): on the laptop, opening Nova in Composer raised GPU use ~620 MB while the rules of thumb
+# said ~124 MB for its geometry + textures. gpu_calibrate measures that ratio per GPU and scene_gpu_budget uses it.
+CALIBRATION_ENV = "OMNIVERSE_GPU_CALIBRATION_FILE"
+MIN_SCENE_ESTIMATE_MB = 20.0  # smaller scenes drown in noise from other programs
+MAX_SAMPLES = 40
 BVH_BYTES_PER_TRIANGLE = 64
 MAX_MESHES = 300_000
 
@@ -64,7 +74,104 @@ def gpu_now() -> dict[str, Any] | None:
         return None
 
 
-def scene_gpu_budget(stage: Any, budget_gb: Any = None, root_path: Any = None) -> dict[str, Any]:
+def _calibration_path() -> Path:
+    override = os.environ.get(CALIBRATION_ENV)
+    if override:
+        return Path(override)
+    return Path(__file__).resolve().parents[3] / "isaacsim-study" / "gpu_calibration.json"
+
+
+def _load_calibration() -> dict[str, Any]:
+    try:
+        data = json.loads(_calibration_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_calibration(data: dict[str, Any]) -> None:
+    path = _calibration_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def calibration_factor(gpu_name: str | None) -> dict[str, Any] | None:
+    """Median measured/estimated ratio for this GPU from gpu_calibrate samples, or None."""
+    if not gpu_name:
+        return None
+    samples = [s for s in _load_calibration().get("samples", []) if s.get("gpu") == gpu_name and s.get("factor")]
+    if not samples:
+        return None
+    factor = statistics.median(float(s["factor"]) for s in samples)
+    return {"factor": round(factor, 2), "samples": len(samples), "gpu": gpu_name}
+
+
+def _scene_estimate_mb(stage: Any) -> float:
+    raw = scene_gpu_budget(stage, budget_gb=64, calibrated=False)
+    return float(raw["parts_mb"]["geometry"]) + float(raw["parts_mb"]["textures"])
+
+
+def gpu_calibrate(stage: Any, step: str = "show", note: str = "") -> dict[str, Any]:
+    """Teach scene_gpu_budget what THIS GPU really uses, in two steps with the app open:
+    1) step='empty' with an EMPTY stage open (File > New): remembers the GPU use now (the app's own base),
+    2) open the real scene, wait until it is drawn, step='scene': measured rise = GPU use now - the empty one,
+       compared with the rules-of-thumb estimate for this scene -> a factor saved per GPU (median of samples).
+    step='show' lists the samples. Close other GPU programs (games, browsers with video) in between, or the rise
+    is wrong. Writes only the calibration file (isaacsim-study/gpu_calibration.json), never the scene."""
+    data = _load_calibration()
+    samples = data.setdefault("samples", [])
+    step = str(step or "show").lower()
+    measured = gpu_now()
+    if step == "show":
+        factors = {}
+        for s in samples:
+            factors.setdefault(s.get("gpu"), []).append(s.get("factor"))
+        return {"ok": True, "read_only": True, "file": str(_calibration_path()), "samples": samples[-10:],
+                "factors": {g: calibration_factor(g) for g in factors},
+                "baseline": data.get("baseline"),
+                "plain": (f"{len(samples)} sample(s). " if samples else "No samples yet. ") +
+                         "Calibrate: step='empty' on an empty stage, then open the scene and step='scene'."}
+    if not measured:
+        return {"ok": False, "error": "nvidia-smi is not available here, so the GPU use cannot be measured"}
+    if step == "empty":
+        data["baseline"] = {"gpu": measured["gpu"], "used_mb": measured["used_mb"], "at": time.strftime("%Y-%m-%d %H:%M"),
+                            "note": note}
+        _save_calibration(data)
+        return {"ok": True, "baseline": data["baseline"], "file": str(_calibration_path()),
+                "plain": f"Empty-stage GPU use remembered: {measured['used_mb']} MB. Now open the real scene, wait "
+                         "until it is drawn, then call gpu_calibrate(step='scene')."}
+    if step != "scene":
+        return {"ok": False, "error": "step must be 'empty', 'scene' or 'show'"}
+    baseline = data.get("baseline")
+    if not baseline or baseline.get("gpu") != measured["gpu"]:
+        return {"ok": False, "error": "No empty-stage measurement for this GPU yet: open an empty stage and call "
+                                      "gpu_calibrate(step='empty') first"}
+    estimate = _scene_estimate_mb(stage)
+    rise = measured["used_mb"] - int(baseline["used_mb"])
+    if estimate < MIN_SCENE_ESTIMATE_MB:
+        return {"ok": False, "error": f"This scene is too small to calibrate on (~{estimate:.0f} MB estimated): use "
+                                      f"one over {MIN_SCENE_ESTIMATE_MB:.0f} MB"}
+    if rise <= 0:
+        return {"ok": False, "error": f"GPU use did not rise ({baseline['used_mb']} -> {measured['used_mb']} MB): "
+                                      "is the scene drawn, or did another program close in between?"}
+    layer = stage.GetRootLayer()
+    sample = {"gpu": measured["gpu"], "scene": layer.GetDisplayName(), "estimate_mb": round(estimate, 1),
+              "rise_mb": rise, "factor": round(rise / estimate, 2), "at": time.strftime("%Y-%m-%d %H:%M"),
+              "note": note}
+    samples.append(sample)
+    data["samples"] = samples[-MAX_SAMPLES:]
+    _save_calibration(data)
+    factor = calibration_factor(measured["gpu"])
+    return {"ok": True, "sample": sample, "factor_now": factor, "file": str(_calibration_path()),
+            "plain": f"{sample['scene']}: estimated {estimate:.0f} MB, the GPU really rose {rise} MB (x{sample['factor']}). "
+                     f"scene_gpu_budget now multiplies scene estimates on this GPU by x{factor['factor']} "
+                     f"({factor['samples']} sample(s))."}
+
+
+def scene_gpu_budget(stage: Any, budget_gb: Any = None, root_path: Any = None,
+                     calibrated: bool = True) -> dict[str, Any]:
     """Read-only: estimated GPU memory of the scene (geometry counted once per instance prototype + BVH, textures,
     the app's own base cost) against this computer's GPU (read from nvidia-smi; budget_gb overrides, else 6), the payloads that cost the most (unload them to free
     that much), and the fixes in order. Adds what nvidia-smi measures right now when available."""
@@ -120,7 +227,9 @@ def scene_gpu_budget(stage: Any, budget_gb: Any = None, root_path: Any = None) -
     except Exception:  # noqa: BLE001 - textures are one part; geometry still counts
         texture_mb, texture_top, missing_textures = 0.0, [], 0
     geometry_mb = geometry / 1e6
-    total = BASE_APP_MB + geometry_mb + texture_mb
+    calibration = calibration_factor(measured["gpu"] if measured else None) if calibrated is not False else None
+    scene_factor = calibration["factor"] if calibration else 1.0
+    total = BASE_APP_MB + (geometry_mb + texture_mb) * scene_factor
     share = total / budget_mb
     verdict = ("fits" if share < 0.7 else "tight" if share < 0.9 else "too big")
     fixes = []
@@ -140,6 +249,9 @@ def scene_gpu_budget(stage: Any, budget_gb: Any = None, root_path: Any = None) -
     plain = (f"Estimate ~{total / 1024:.1f} GB of {budget_mb / 1024:.0f} GB ({share * 100:.0f}%): {verdict}. "
              f"Geometry ~{geometry_mb:.0f} MB ({triangles / 1e6:.1f} M triangles in {meshes} meshes), textures "
              f"~{texture_mb:.0f} MB, the app itself ~{BASE_APP_MB / 1024:.1f} GB.")
+    if calibration:
+        plain += (f" Scene part x{scene_factor} from {calibration['samples']} real measurement(s) on this GPU "
+                  "(gpu_calibrate).")
     if unloaded:
         plain += f" {len(unloaded)} payload(s) are unloaded and not counted (loading them adds more)."
     if measured:
@@ -148,10 +260,12 @@ def scene_gpu_budget(stage: Any, budget_gb: Any = None, root_path: Any = None) -
             "budget_mb": round(budget_mb), "share_pct": round(share * 100),
             "parts_mb": {"app_base": round(BASE_APP_MB), "geometry": round(geometry_mb),
                          "textures": round(texture_mb)},
+            "calibration": calibration or "none yet: gpu_calibrate(step='empty'), open the scene, step='scene'",
             "triangles": triangles, "meshes": meshes, "instance_prototypes": len(stage.GetPrototypes()),
             "biggest_meshes": [{"path": p, "mb": round(s / 1e6, 1), "triangles": t} for s, p, t in biggest[:8]],
             "payloads_by_cost": [{"payload": p, "mb": round(s / 1e6, 1)} for p, s in payload_rows],
             "unloaded_payloads": unloaded[:20], "biggest_textures": texture_top,
             "missing_textures": missing_textures, "gpu_now": measured, "fixes": fixes, "plain": plain,
-            "how_sure": "An estimate from rules of thumb (vertex 32 B, triangle 12 B + 64 B BVH, app base 1.5 GB). "
+            "how_sure": "An estimate from rules of thumb (vertex 32 B, triangle 12 B + 64 B BVH, app base 1.5 GB)"
+                        + (", scaled by this GPU's measured factor. " if calibration else ". ") +
                         "Path tracing, many lights and physics need more; compare with gpu_now while the scene is open."}

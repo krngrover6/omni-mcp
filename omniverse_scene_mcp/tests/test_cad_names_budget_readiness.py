@@ -64,9 +64,12 @@ def test_gpu_budget_counts_prototypes_once_and_names_the_costly_payload():
         from pxr import Gf, Usd, UsdGeom
     except ImportError:  # pragma: no cover
         return
+    import os
+
     from omniverse_scene_mcp import gpu_budget
 
     folder = Path(tempfile.mkdtemp())
+    os.environ[gpu_budget.CALIBRATION_ENV] = str(folder / "calibration.json")  # never the real one
     part = Usd.Stage.CreateNew(str(folder / "part.usda"))
     UsdGeom.Xform.Define(part, "/P")
     mesh = UsdGeom.Mesh.Define(part, "/P/M")
@@ -106,3 +109,43 @@ def test_exam_readiness_maps_note_headings_to_objectives():
     assert 0 < result["exam_share_covered_pct"] < 100
     assert result["blank_objectives"] and result["next_steps"]
     assert features.FEATURES["exam_readiness"].location == "local"
+
+
+def test_gpu_calibrate_learns_a_factor_per_gpu():
+    try:
+        from pxr import Gf, Usd, UsdGeom
+    except ImportError:  # pragma: no cover
+        return
+    import os
+
+    from omniverse_scene_mcp import gpu_budget
+
+    folder = Path(tempfile.mkdtemp())
+    os.environ[gpu_budget.CALIBRATION_ENV] = str(folder / "calibration.json")
+    stage = Usd.Stage.CreateInMemory()
+    mesh = UsdGeom.Mesh.Define(stage, "/Big")
+    mesh.CreatePointsAttr([Gf.Vec3f(i, 0, 0) for i in range(400_000)])
+    mesh.CreateFaceVertexCountsAttr([3] * 200_000)
+    mesh.CreateFaceVertexIndicesAttr([i % 400_000 for i in range(600_000)])
+    readings = iter([{"gpu": "Test GPU", "total_mb": 6144, "used_mb": 2000, "free_mb": 4144},
+                     {"gpu": "Test GPU", "total_mb": 6144, "used_mb": 2000 + 150, "free_mb": 3994}])
+    real = gpu_budget.gpu_now
+    try:
+        gpu_budget.gpu_now = lambda: next(readings, {"gpu": "Test GPU", "total_mb": 6144, "used_mb": 2150,
+                                                     "free_mb": 3994})
+        assert not gpu_budget.gpu_calibrate(stage, step="scene")["ok"]  # no empty baseline yet
+        readings = iter([{"gpu": "Test GPU", "total_mb": 6144, "used_mb": 2000, "free_mb": 4144},
+                         {"gpu": "Test GPU", "total_mb": 6144, "used_mb": 2150, "free_mb": 3994}])
+        assert gpu_budget.gpu_calibrate(stage, step="empty")["ok"]
+        done = gpu_budget.gpu_calibrate(stage, step="scene", note="test")
+        estimate = done["sample"]["estimate_mb"]
+        assert done["ok"] and abs(done["sample"]["factor"] - round(150 / estimate, 2)) < 0.02, done
+        budget = gpu_budget.scene_gpu_budget(stage, budget_gb=6)
+        assert budget["calibration"]["factor"] == done["factor_now"]["factor"]
+        assert abs(budget["estimate_mb"] - (gpu_budget.BASE_APP_MB + 150)) < 15, budget
+        assert "real measurement" in budget["plain"]
+        assert gpu_budget.gpu_calibrate(stage)["samples"]
+    finally:
+        gpu_budget.gpu_now = real
+    from omniverse_scene_mcp import features
+    assert features.FEATURES["gpu_calibrate"].location == "stage"
