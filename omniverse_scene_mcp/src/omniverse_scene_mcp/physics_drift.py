@@ -265,7 +265,9 @@ def compare_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
         rows.append(row)
     scored = [(badness(r), r) for r in runs[1:] if badness(r) is not None]
     best = min(scored, key=lambda pair: pair[0], default=None)
-    if best is None or base_bad is None:
+    if len(runs) == 1 and base_bad is not None:
+        plain = f"Measured as it is (no fixes given): {base.get('verdict')}"
+    elif best is None or base_bad is None:
         plain = "Not comparable: a run failed or the car hardly moved."
     elif best[0] < base_bad * 0.8:
         plain = (f"Best fix: {best[1].get('name')} (drift {base.get('drift_cm_per_m')} -> "

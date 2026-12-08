@@ -106,6 +106,9 @@ def test_compare_runs_ranks_fixes_and_registration():
     assert ranked["table"][1]["better_than_baseline_pct"] > 80
     none = physics_drift.compare_runs([runs[0], {"name": "x", "drift_cm_per_m": 4.1, "heading_change_deg": 3.0}])
     assert none["best"] is None and "No fix helped" in none["plain"]
+    # Only a baseline (re-measure after saving a fix, seen live on the Toyota): not "a run failed".
+    alone = physics_drift.compare_runs([dict(runs[0], verdict="Pulls LEFT")])
+    assert alone["plain"].startswith("Measured as it is") and "Pulls LEFT" in alone["plain"], alone
     assert "Kit not available" in physics_drift.session_try_apply({"/Car.x": 1})["message"]
     assert features.FEATURES["unused_cleanup"].mutates
     assert features.FEATURES["variant_preview_select"].location == "kit"
