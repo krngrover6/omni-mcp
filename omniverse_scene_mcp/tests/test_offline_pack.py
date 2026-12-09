@@ -124,6 +124,8 @@ def test_apply_downloads_dependencies_and_rewrites_text_layer_only():
             assert [p.assetPath for p in spec.payloadList.deletedItems] == [OLD_PALLET]
             # second run: nothing new to download for mat.usda (already local), still no failures
             assert again["ok"] and not again["failed"]
+            assert result["backups"] == ["mat.usda.bak"], result["backups"]
+            assert again["backups"] == [] or again["backups"][0].endswith(".bak") and again["backups"][0] != "mat.usda.bak"
         finally:
             os.environ.pop("OMNIVERSE_ROOT", None)
 
