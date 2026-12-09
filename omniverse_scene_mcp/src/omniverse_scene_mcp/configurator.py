@@ -61,14 +61,15 @@ def _write_omnipbr(stage: Any, path: Any, paint: dict[str, Any]) -> None:
 
 
 def configurator_build(stage: Any, prim_path: str, paints: Any = None, paint_targets: Any = None, wheels: Any = None,
-                       select: Any = None, layer: Any = None, *, undo_stack: Any = None,
+                       select: Any = None, layer: Any = None, menu: Any = "paint", *, undo_stack: Any = None,
                        dry_run: Any = True) -> dict[str, Any]:
     """Build configurator menus on prim_path (the car) in one undoable step. paints = [{'name': 'Alpine_White',
     'color': [0.9, 0.9, 0.88], 'metallic': 0.6, 'roughness': 0.25}, ...] bound on paint_targets (body prims under
     the car, e.g. ['/World/M4/Body']); wheels = {'Sport': '/World/M4/Wheels_Sport', 'Classic': '/World/M4/
     Wheels_Classic'} (groups under the car, one visible per option). select = {'paint': 'Alpine_White', 'wheels':
-    'Sport'}. Checks the LIVRPS trap (a local binding/visibility beats a variant) before writing; then proves every
-    option changes something. Nothing is saved."""
+    'Sport'}. menu names the colour menu (default 'paint'; e.g. 'rim_color' or 'caliper_color' with rim/caliper
+    prims as paint_targets: run once per menu). Checks the LIVRPS trap (a local binding/visibility beats a variant)
+    before writing; then proves every option changes something. Nothing is saved."""
     if Usd is None:
         return {"ok": False, "error": "USD Python bindings (pxr) are not available"}
     car = stage.GetPrimAtPath(prim_path) if isinstance(prim_path, str) else None
@@ -77,6 +78,10 @@ def configurator_build(stage: Any, prim_path: str, paints: Any = None, paint_tar
     if car.IsInstanceProxy():
         return {"ok": False, "error": f"{prim_path} is inside an instance: variants cannot be written there"}
     errors: list[str] = []
+    menu = _clean(menu) if isinstance(menu, str) and menu.strip() else "paint"
+    if menu == "wheels":
+        errors.append("menu 'wheels' is the wheel-style menu: pick another name for a colour menu")
+    prefix = "Paint_" if menu == "paint" else menu[:1].upper() + menu[1:] + "_"
     blockers: list[dict[str, Any]] = []
     notes: list[str] = []
     paints = paints or []
@@ -148,15 +153,15 @@ def configurator_build(stage: Any, prim_path: str, paints: Any = None, paint_tar
                              if l.GetDisplayName() == layer or l.identifier == layer), None)
         if target_layer is None:
             errors.append(f"layer {layer!r} is not in the layer stack")
-    existing = [n for n in ("paint", "wheels") if car.GetVariantSets().HasVariantSet(n)
-                and ((n == "paint" and clean_paints) or (n == "wheels" and wheel_groups))]
+    existing = [n for n in (menu, "wheels") if car.GetVariantSets().HasVariantSet(n)
+                and ((n == menu and clean_paints) or (n == "wheels" and wheel_groups))]
     if existing:
         errors.append(f"{prim_path} already has variant set(s) {existing}: edit them with variant_* tools, or "
                       "remove them first")
     select = select if isinstance(select, dict) else {}
     looks = car.GetPath().AppendChild("Looks")
     plan = {"car": prim_path, "file": target_layer.GetDisplayName() if target_layer else None,
-            "materials": [str(looks.AppendChild("Paint_" + p["name"])) for p in clean_paints],
+            "menu": menu, "materials": [str(looks.AppendChild(prefix + p["name"])) for p in clean_paints],
             "paint_options": [p["name"] for p in clean_paints], "paint_targets": [str(t.GetPath()) for t in targets],
             "wheel_options": list(wheel_groups),
             "combinations": max(1, len(clean_paints)) * max(1, len(wheel_groups))}
@@ -173,19 +178,19 @@ def configurator_build(stage: Any, prim_path: str, paints: Any = None, paint_tar
         vsets = car.GetVariantSets()
         if clean_paints:
             for paint in clean_paints:
-                _write_omnipbr(stage, looks.AppendChild("Paint_" + paint["name"]), paint)
-            vset = vsets.AddVariantSet("paint")
+                _write_omnipbr(stage, looks.AppendChild(prefix + paint["name"]), paint)
+            vset = vsets.AddVariantSet(menu)
             for paint in clean_paints:
                 vset.AddVariant(paint["name"])
                 vset.SetVariantSelection(paint["name"])
-                material = UsdShade.Material(stage.GetPrimAtPath(looks.AppendChild("Paint_" + paint["name"])))
+                material = UsdShade.Material(stage.GetPrimAtPath(looks.AppendChild(prefix + paint["name"])))
                 with vset.GetVariantEditContext():
                     for target in targets:
                         UsdShade.MaterialBindingAPI.Apply(target).Bind(
                             material, UsdShade.Tokens.strongerThanDescendants)
             first = clean_paints[0]["name"]
-            vset.SetVariantSelection(_clean(select.get("paint", first)) if _clean(
-                select.get("paint", first)) in plan["paint_options"] else first)
+            wanted = _clean(select.get(menu, first))
+            vset.SetVariantSelection(wanted if wanted in plan["paint_options"] else first)
         if wheel_groups:
             vset = vsets.AddVariantSet("wheels")
             for name in wheel_groups:

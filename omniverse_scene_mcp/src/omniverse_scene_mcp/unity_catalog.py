@@ -149,9 +149,27 @@ def unity_configurator_read(project: str = "", catalog: str = "", brief: Any = T
                         "roughness": p["roughness"]} for p in paints if p.get("color")]}
     if "paints" in chosen:
         args["select"] = {"paint": _usd_name(chosen["paints"])}
+    # Colour menus that tint one material in Unity (rims -> M_Rim, calipers -> M_Caliper, interiors -> seat trim):
+    # each becomes its own USD colour menu with configurator_build(menu=...), bound on those parts.
+    more: dict[str, Any] = {}
+    for menu, options in menus.items():
+        if menu == "paints" or not options or not all(o.get("material") and o.get("color") for o in options):
+            continue
+        if "glass" in str(options[0]["material"]).lower():
+            continue  # window tints need a glass material (OmniGlass), not an opaque OmniPBR colour
+        name = _usd_name(menu.rstrip("s").lower()) + "_color"
+        more[menu] = {"menu": name, "unity_material": options[0]["material"],
+                      "paints": [{"name": _usd_name(o["name"]), "color": o["color"], "metallic": o["metallic"],
+                                  "roughness": o["roughness"]} for o in options]}
+        if menu in chosen:
+            more[menu]["select"] = {name: _usd_name(chosen[menu])}
     return {"ok": True, "read_only": True, "catalog": str(catalogs[0]), "model": fields.get("modelName", "").strip('"'),
             "base_price": int(float(fields.get("basePrice") or 0)), "menus": summary, "defaults": chosen,
             **({} if brief is not False else {"options": menus}), "missing_options": missing, "configurator_args": args,
+            "more_menus": more if brief is False else {
+                m: {"menu": x["menu"], "unity_material": x["unity_material"], "options": len(x["paints"])}
+                for m, x in more.items()},
             "next_step": "configurator_build(prim_path=<car>, paint_targets=[<body mesh paths>], **configurator_args) "
-                         "previews a paint variantSet; rims/calipers can follow the same pattern.",
+                         "previews the paint menu. Rims/calipers/interiors: brief=False gives more_menus with full "
+                         "arguments; run configurator_build once per menu with those parts as paint_targets.",
             "colour_note": "Unity colour fields are sRGB; 'color' is converted to linear for USD shading."}

@@ -74,3 +74,34 @@ def test_arguments_feed_configurator_build():
 
 def test_no_project():
     assert not unity_catalog.unity_configurator_read(project=tempfile.mkdtemp())["ok"]
+
+
+def test_rim_menu_beside_the_paint_menu():
+    try:
+        from pxr import Usd, UsdGeom, UsdShade
+    except ImportError:
+        import unittest
+
+        raise unittest.SkipTest("pxr not available")
+    from omniverse_scene_mcp import configurator
+
+    result = unity_catalog.unity_configurator_read(project=str(_project()), brief=False)
+    rims = result["more_menus"]["rims"]
+    assert rims["menu"] == "rim_color" and rims["unity_material"] == "M_Rim" and rims["select"] == {"rim_color": "Silver"}
+    stage = Usd.Stage.CreateInMemory()
+    UsdGeom.Xform.Define(stage, "/World/M4")
+    UsdGeom.Cube.Define(stage, "/World/M4/Body")
+    UsdGeom.Cylinder.Define(stage, "/World/M4/Rims")
+    paint = configurator.configurator_build(stage, "/World/M4", paint_targets=["/World/M4/Body"],
+                                            dry_run=False, **result["configurator_args"])
+    rim = configurator.configurator_build(stage, "/World/M4", paint_targets=["/World/M4/Rims"], dry_run=False,
+                                          **{k: v for k, v in rims.items() if k != "unity_material"})
+    assert paint["ok"] and rim["ok"], (paint, rim)
+    car = stage.GetPrimAtPath("/World/M4")
+    assert sorted(car.GetVariantSets().GetNames()) == ["paint", "rim_color"]
+    assert car.GetVariantSet("rim_color").GetVariantSelection() == "Silver"
+    bound = UsdShade.MaterialBindingAPI(stage.GetPrimAtPath("/World/M4/Rims")).ComputeBoundMaterial()[0]
+    assert bound.GetPath().name == "Rim_color_Silver", bound.GetPath()
+    again = configurator.configurator_build(stage, "/World/M4", paint_targets=["/World/M4/Rims"],
+                                            **{k: v for k, v in rims.items() if k != "unity_material"})
+    assert not again["ok"] and "already has" in again["error"]
