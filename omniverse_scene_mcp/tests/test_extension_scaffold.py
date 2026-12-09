@@ -50,3 +50,12 @@ def test_try_outside_kit_says_so_and_features_registered():
     assert es.extension_try("C:/nowhere")["ok"] is False
     assert {"extension_scaffold", "extension_try", "window_text"} <= set(features.FEATURES)
     assert features.FEATURES["extension_try"].mutates and not features.FEATURES["window_text"].mutates
+
+
+def test_undoable_kind_uses_commands_not_direct_edits():
+    files = es._files("undo_x", "undoable_edit", "Undo X", "Window")
+    code = files["undo_x/__init__.py"]
+    assert '"omni.kit.commands" = {}' in files["config/extension.toml"]
+    assert 'execute("CreatePrim"' in code and 'execute("ChangeProperty"' in code
+    assert "omni.kit.undo.group()" in code and "GetStageUpAxis" in code
+    assert "DefinePrim" not in code and ".Set(" not in code  # direct edits would skip Ctrl+Z

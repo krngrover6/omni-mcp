@@ -210,17 +210,19 @@ def _window_targets(ui: Any) -> list[dict[str, Any]]:
 
 
 def _button_targets(ui: Any) -> list[dict[str, Any]]:
-    found, seen = [], 0
+    found, total = [], 0
     for window in _windows(ui):
-        if not _prop(window, "visible"):
+        if not _prop(window, "visible") or total >= MAX_WIDGETS * 3:
             continue
         title = _prop(window, "title") or "?"
         stack = [getattr(window, "frame", None)]
-        while stack and seen < MAX_WIDGETS:
+        seen = 0  # a budget PER window: one huge panel must not hide the buttons of windows listed after it
+        while stack and seen < MAX_WIDGETS // 4:
             widget = stack.pop()
             if widget is None:
                 continue
             seen += 1
+            total += 1
             if not _prop(widget, "visible"):
                 continue
             if isinstance(widget, ui.Button):

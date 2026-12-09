@@ -101,6 +101,12 @@ _KIT: list[tuple[str, str]] = [
     ("IsA(", "prim.IsA(Type): is this prim of that schema type (or a subtype)?"),
     ("GetTypeName()", "GetTypeName(): the prim's type word in the .usda (Sphere, Xform, ...); '' if none."),
     ("omni.kit.commands.execute(", "omni.kit.commands.execute(name, ...): run a Kit command = undoable with Ctrl+Z."),
+    ("omni.kit.undo.group()", "omni.kit.undo.group(): every command inside this 'with' becomes ONE Ctrl+Z step."),
+    ("get_stage_next_free_path(", "get_stage_next_free_path(stage, path, False): a free path (MyCube, MyCube_01, "
+                                  "...) so nothing is overwritten."),
+    ("\"CreatePrim\"", "CreatePrim command: defines a new prim (undoable)."),
+    ("\"ChangeProperty\"", "ChangeProperty command: sets an attribute; prev = the value Ctrl+Z puts back."),
+    ("GetStageUpAxis(", "UsdGeom.GetStageUpAxis(stage): 'Y' or 'Z', read from the file (never assume)."),
     ("carb.log_", "carb.log_info/warn/error: write to the Console window (Window > Console)."),
     ("print(", "print(...): writes text to the Console / Script Editor output."),
     (":.1f}", "{x:.1f} inside an f-string: show the number with 1 decimal place."),

@@ -11,6 +11,7 @@ NVIDIA's own extensions (Isaac 6.1 source):
 | selection_panel | window that follows the selection (path, type, position) | carb.eventdispatcher SELECTION_CHANGED  |
 | menu_window     | a menu item that opens/closes the window                 | omni.kit.menu.utils add/remove_menu_items|
 | change_log      | window listing what changed in the stage, live           | Tf.Notice ObjectsChanged (USD notices)   |
+| undoable_edit   | buttons that add a cube / lift the selection (Ctrl+Z ok) | omni.kit.commands + omni.kit.undo.group  |
 
 Every preview is written to a temporary folder first and run through extension_check (the static checker) and
 Python's compile(), so the user only ever sees code that passes both. Nothing is installed or enabled.
@@ -27,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-KINDS = ("window_button", "selection_panel", "menu_window", "change_log")
+KINDS = ("window_button", "selection_panel", "menu_window", "change_log", "undoable_edit")
 _NAME = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 
 _TOML = '''[package]
@@ -193,6 +194,62 @@ class __CLASS__(omni.ext.IExt):
         "omni.kit.menu.utils add_menu_items in on_startup and remove_menu_items in on_shutdown (same list, same "
         "menu name), so a hot reload never leaves a second copy of the item."),
 
+    "undoable_edit": ('''import omni.ext
+import omni.kit.commands
+import omni.kit.undo
+import omni.ui as ui
+import omni.usd
+from pxr import Gf, UsdGeom
+
+
+class __CLASS__(omni.ext.IExt):
+    """Buttons that CHANGE the scene through Kit commands, so Ctrl+Z (Edit > Undo) takes every change back."""
+
+    def on_startup(self, ext_id):
+        self._window = ui.Window("__TITLE__", width=380, height=170)
+        with self._window.frame:
+            with ui.VStack(spacing=6):
+                self._label = ui.Label("Each button is one undo step (Ctrl+Z).", word_wrap=True)
+                ui.Button("Add a cube", clicked_fn=self._add_cube, height=30)
+                ui.Button("Lift selected by 10", clicked_fn=self._lift, height=30)
+
+    def _add_cube(self):
+        stage = omni.usd.get_context().get_stage()
+        if stage is None:
+            return
+        path = omni.usd.get_stage_next_free_path(stage, "/World/MyCube", False)  # MyCube, MyCube_01, ...
+        omni.kit.commands.execute("CreatePrim", prim_type="Cube", prim_path=path, attributes={"size": 50.0})
+        self._label.text = f"Added {path}. Ctrl+Z removes it."
+
+    def _lift(self):
+        context = omni.usd.get_context()
+        stage = context.get_stage()
+        if stage is None:
+            return
+        up = 2 if UsdGeom.GetStageUpAxis(stage) == UsdGeom.Tokens.z else 1
+        lifted = []
+        with omni.kit.undo.group():  # all the moves below become ONE undo step
+            for path in context.get_selection().get_selected_prim_paths():
+                attr = stage.GetPrimAtPath(path).GetAttribute("xformOp:translate")
+                if not attr.IsValid() or attr.Get() is None:
+                    continue
+                old = attr.Get()
+                new = Gf.Vec3d(old)
+                new[up] += 10
+                omni.kit.commands.execute("ChangeProperty", prop_path=attr.GetPath(), value=new, prev=old)
+                lifted.append(path)
+        self._label.text = f"Lifted {len(lifted)} prim(s). Ctrl+Z puts them back." if lifted else \\
+            "Select something that has a Translate first."
+
+    def on_shutdown(self):
+        if self._window is not None:
+            self._window.destroy()
+        self._window = None
+''', ['"omni.usd" = {}', '"omni.ui" = {}', '"omni.kit.commands" = {}'],
+        "omni.kit.commands.execute('CreatePrim' / 'ChangeProperty', ...) instead of stage.DefinePrim / attr.Set: "
+        "a command goes onto Kit's undo history, so Ctrl+Z works; omni.kit.undo.group() makes several commands "
+        "one undo step."),
+
     "change_log": ('''import carb.eventdispatcher
 import omni.ext
 import omni.ui as ui
@@ -259,6 +316,7 @@ _DESC = {
     "selection_panel": "A window that shows the selected prims: path, type and world position.",
     "menu_window": "A menu item that opens and closes a small window.",
     "change_log": "A window that lists what changes in the stage while you work.",
+    "undoable_edit": "Buttons that add a cube / lift the selection, each one undo step (Ctrl+Z).",
 }
 
 
@@ -309,7 +367,8 @@ def _static_check(files: dict[str, str], name: str) -> dict[str, Any]:
 
 def extension_scaffold(project_dir: str, name: str = "", kind: str = "selection_panel", title: str = "",
                        menu: str = "Window", *, dry_run: bool = True) -> dict[str, Any]:
-    """A checked Kit extension of one kind (window_button, selection_panel, menu_window, change_log) in a new
+    """A checked Kit extension of one kind (window_button, selection_panel, menu_window, change_log,
+    undoable_edit) in a new
     folder project_dir/name. Preview first; then extension_try."""
     kind = str(kind or "").strip()
     if kind not in KINDS:
