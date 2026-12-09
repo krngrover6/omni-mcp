@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import statistics
 import time
 from pathlib import Path
@@ -41,6 +42,58 @@ def summarize_fps(samples: list[Any]) -> dict[str, Any]:
         return {"median_fps": None, "low_fps": None, "samples": 0}
     low = values[max(0, int(len(values) * 0.1) - 1)] if len(values) >= 10 else values[0]
     return {"median_fps": round(statistics.median(values), 1), "low_fps": round(low, 1), "samples": len(values)}
+
+
+CAP_SETTING = "/app/runLoops/main/rateLimitEnabled"
+_ONLINE = re.compile(r"@((?:https?|omniverse)://[^@]+)@")
+_LOCAL_LAYER = re.compile(r"@(\.{0,2}/?[^@:]+\.usda)@")
+
+
+def frame_cap(enabled: Any = None, dry_run: Any = True) -> dict[str, Any]:
+    """Kit: read (enabled=None) or set the app's frame cap (carb /app/runLoops/main/rateLimitEnabled). A runtime
+    setting only: not saved, gone after a restart. pc_benchmark(uncapped=True) turns it off while it measures and
+    always puts the old value back. Setting needs dry_run=False; reading never does."""
+    try:
+        import carb.settings
+    except ImportError:
+        return {"ok": False, "error": "Needs the live app (Composer or Isaac Sim)."}
+    settings = carb.settings.get_settings()
+    before = settings.get(CAP_SETTING)
+    if isinstance(enabled, bool):
+        if dry_run is not False:
+            return {"ok": True, "dry_run": True, "was_enabled": before, "would_set": enabled}
+        settings.set(CAP_SETTING, enabled)
+    return {"ok": True, "was_enabled": before, "enabled": settings.get(CAP_SETTING),
+            "frequency_hz": settings.get("/app/runLoops/main/rateLimitFrequency")}
+
+
+def online_assets(scene: str, depth: int = 2) -> list[str]:
+    """Asset paths that load over the internet (https / omniverse://), in the scene file and the local .usda
+    files it points to (sublayers, references; `depth` levels). Text files only; binary .usd/.usdc are skipped.
+    Seen 2026-12-09: nova_opt.usda took 229 s to open while offline because nova_mat.usda loads Carpaint_02.mdl
+    from NVIDIA's S3."""
+    found: list[str] = []
+    seen: set[str] = set()
+    todo = [(os.path.normpath(scene), 0)]
+    while todo:
+        path, level = todo.pop()
+        if path in seen or not path.lower().endswith(".usda") or not os.path.isfile(path):
+            continue
+        seen.add(path)
+        try:
+            text = Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        found.extend(m for m in _ONLINE.findall(text) if m not in found)
+        if level < depth:
+            todo.extend((os.path.normpath(os.path.join(os.path.dirname(path), m)), level + 1)
+                        for m in _LOCAL_LAYER.findall(text))
+    return found[:20]
+
+
+def capped(median_fps: Any, cap_hz: Any) -> bool:
+    return isinstance(median_fps, (int, float)) and isinstance(cap_hz, (int, float)) and cap_hz > 0 and \
+        median_fps >= 0.9 * cap_hz
 
 
 def computer_id(gpu: str | None) -> str:

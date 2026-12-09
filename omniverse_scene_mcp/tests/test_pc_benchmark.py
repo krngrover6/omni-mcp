@@ -39,3 +39,18 @@ def test_runs_compare_laptop_with_new_pc():
             else:
                 os.environ[pc_benchmark.HISTORY_ENV] = old
     assert features.FEATURES["pc_benchmark_history"].location == "local"
+
+
+def test_online_assets_and_cap():
+    with tempfile.TemporaryDirectory() as tmp:
+        os.makedirs(os.path.join(tmp, "layers"))
+        with open(os.path.join(tmp, "layers", "mat.usda"), "w", encoding="utf-8") as handle:
+            handle.write('#usda 1.0\nover "World" { asset info:mdl:sourceAsset = '
+                         '@https://example.invalid/Carpaint_02.mdl@ }\n')
+        with open(os.path.join(tmp, "scene.usda"), "w", encoding="utf-8") as handle:
+            handle.write('#usda 1.0\n(\n    subLayers = [@./layers/mat.usda@]\n)\nasset a = @OmniPBR.mdl@\n')
+        assert pc_benchmark.online_assets(os.path.join(tmp, "scene.usda")) == [
+            "https://example.invalid/Carpaint_02.mdl"]
+        assert pc_benchmark.online_assets(os.path.join(tmp, "scene.usda"), depth=0) == []
+    assert pc_benchmark.capped(29.7, 30.0) and not pc_benchmark.capped(20.0, 30.0) and not pc_benchmark.capped(60, None)
+    assert features.FEATURES["frame_cap"].location == "kit" and features.FEATURES["frame_cap"].mutates

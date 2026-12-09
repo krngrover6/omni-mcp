@@ -2265,13 +2265,16 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
 
     @app.tool(name="pc_benchmark")
     async def pc_benchmark(scenes: list[str] | None = None, fps_seconds: float = 8.0, open_timeout_s: float = 300.0,
-                           reopen_original: bool = True, dry_run: bool = True) -> dict:
+                           reopen_original: bool = True, uncapped: bool = False, dry_run: bool = True) -> dict:
         """Composer / Isaac Sim, live: benchmark THIS computer on your own scenes, to compare the laptop with the new
         PC. For each saved scene: seconds to open, viewport FPS (median and low, sampled over fps_seconds after a
         warm-up), GPU memory before/after (nvidia-smi), prim count. Runs are kept in isaacsim-study/
         pc_benchmarks.json; a scene measured on another computer before is compared at once (pc_benchmark_history
         lists everything). Nothing is saved or changed in your files; refuses while the open scene has unsaved
-        changes. Keep the app window visible (a hidden viewport pauses and reports no FPS)."""
+        changes. Keep the app window visible (a hidden viewport pauses and reports no FPS). Composer caps the app at
+        30 Hz: FPS at the cap is marked 'capped' (the GPU could do more); uncapped=True lifts the cap only while
+        measuring and puts it back (runtime setting, never saved). Scenes that load assets over the internet are
+        flagged: their open time depends on the network (seen: 229 s offline)."""
         from . import gpu_budget
         from . import pc_benchmark as bench
 
@@ -2298,6 +2301,41 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
                     "note": "Preview: dry_run=False opens each scene in turn (nothing is saved)."}
         loop = asyncio.get_running_loop()
         results = []
+        cap = await asyncio.to_thread(_live_feature, "frame_cap", {})
+        if uncapped and cap.get("ok") and cap.get("was_enabled"):
+            await asyncio.to_thread(_live_feature, "frame_cap", {"enabled": False, "dry_run": False})
+        try:
+            await _bench_scenes(files, results, loop, fps_window, open_timeout_s, cap, bool(uncapped))
+        finally:
+            if uncapped and cap.get("ok") and cap.get("was_enabled"):
+                await asyncio.to_thread(_live_feature, "frame_cap", {"enabled": True, "dry_run": False})
+        reopened = None
+        if plan["reopen_after"]:
+            reopened = await asyncio.to_thread(_live_feature, "scene_open",
+                                               {"path": plan["reopen_after"], "dry_run": False})
+        good = [r for r in results if r.get("ok")]
+        plain = "; ".join(f"{os.path.basename(r['scene'])}: opens in {r.get('open_seconds')} s"
+                          f"{' (loads online assets)' if r.get('online_assets') else ''}, {r.get('median_fps')} FPS"
+                          f"{' = the app cap' if r.get('capped') else ''} (low {r.get('low_fps')}), "
+                          f"GPU +{r.get('gpu_rise_mb')} MB" for r in good)
+        compared = [c["plain"] for r in good for c in r.get("compared", [])]
+        notes = []
+        if any(r.get("capped") for r in good):
+            notes.append(f"FPS sat at the app's {cap.get('frequency_hz')} Hz cap, so it shows the cap, not your GPU: "
+                         "run again with uncapped=True to see the real limit.")
+        if any(r.get("online_assets") for r in good):
+            notes.append("Some scenes load assets over the internet (online_assets): their open time depends on the "
+                         "network; copy them locally (asset_collect) for a fair comparison.")
+        return {"ok": bool(good) and len(good) == len(files), "target": "scene", "results": results,
+                "reopened_original": bool(reopened and reopened.get("ok")), "notes": notes,
+                "plain": plain + (" | " + " | ".join(compared) if compared else
+                                  " | Run the same scenes on the other computer to compare (pc_benchmark_history).")}
+
+    async def _bench_scenes(files: list, results: list, loop: Any, fps_window: float, open_timeout_s: float,
+                            cap: dict, uncapped: bool) -> None:
+        from . import gpu_budget
+        from . import pc_benchmark as bench
+
         for path in files:
             gpu_before = gpu_budget.gpu_now()
             opened = await asyncio.to_thread(_live_feature, "scene_open",
@@ -2334,21 +2372,11 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
                    **bench.summarize_fps(samples),
                    "gpu": (gpu_peak or gpu_before or {}).get("gpu"),
                    "gpu_total_mb": (gpu_peak or {}).get("total_mb"), "gpu_used_mb": (gpu_peak or {}).get("used_mb"),
-                   "gpu_rise_mb": (gpu_peak["used_mb"] - gpu_before["used_mb"]) if gpu_peak and gpu_before else None}
+                   "gpu_rise_mb": (gpu_peak["used_mb"] - gpu_before["used_mb"]) if gpu_peak and gpu_before else None,
+                   "uncapped": uncapped, "online_assets": bench.online_assets(path)}
+            cap_hz = None if uncapped else cap.get("frequency_hz") if cap.get("was_enabled") else None
+            run["capped"] = bench.capped(run.get("median_fps"), cap_hz)
             results.append({"ok": True, **bench.record_run(run)})
-        reopened = None
-        if plan["reopen_after"]:
-            reopened = await asyncio.to_thread(_live_feature, "scene_open",
-                                               {"path": plan["reopen_after"], "dry_run": False})
-        good = [r for r in results if r.get("ok")]
-        plain = "; ".join(f"{os.path.basename(r['scene'])}: opens in {r.get('open_seconds')} s, "
-                          f"{r.get('median_fps')} FPS (low {r.get('low_fps')}), GPU +{r.get('gpu_rise_mb')} MB"
-                          for r in good)
-        compared = [c["plain"] for r in good for c in r.get("compared", [])]
-        return {"ok": bool(good) and len(good) == len(files), "target": "scene", "results": results,
-                "reopened_original": bool(reopened and reopened.get("ok")),
-                "plain": plain + (" | " + " | ".join(compared) if compared else
-                                  " | Run the same scenes on the other computer to compare (pc_benchmark_history).")}
 
     @app.tool(name="portfolio_turntable")
     async def portfolio_turntable(target: str = "/World", frames: int = 36, elevation_deg: float = 20.0,
