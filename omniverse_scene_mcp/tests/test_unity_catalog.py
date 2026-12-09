@@ -40,7 +40,8 @@ def _project() -> Path:
 
 
 def test_reads_menus_colours_and_defaults():
-    result = unity_catalog.unity_configurator_read(project=str(_project()))
+    assert "options" not in unity_catalog.unity_configurator_read(project=str(_project()))
+    result = unity_catalog.unity_configurator_read(project=str(_project()), brief=False)
     assert result["ok"] and result["model"] == "BMW M4 Coup\u00e9" and result["base_price"] == 93500, result
     assert result["menus"] == {"paints": ["Toronto Red", "S\u00e3o Paulo Yellow"], "rims": ["Silver"]}
     assert result["defaults"] == {"paints": "S\u00e3o Paulo Yellow", "rims": "Silver"}

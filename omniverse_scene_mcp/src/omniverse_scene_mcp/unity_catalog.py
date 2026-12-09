@@ -98,10 +98,11 @@ def _usd_name(name: str) -> str:
     return token if token and not token[0].isdigit() else f"_{token}"
 
 
-def unity_configurator_read(project: str = "", catalog: str = "") -> dict[str, Any]:
+def unity_configurator_read(project: str = "", catalog: str = "", brief: Any = True) -> dict[str, Any]:
     """Read the Unity car configurator's catalog (default: Documents/GitHub/vr-car-configurator): every menu
     (paints, rims, calipers, interiors, ...) with option names, prices, sRGB + linear colours and the defaults, plus
-    configurator_args for configurator_build (paints -> a paint variantSet). Read-only; Unity not needed."""
+    configurator_args for configurator_build (paints -> a paint variantSet). brief=False adds every option's
+    detail (finish, metallic, material). Read-only; Unity not needed."""
     root = Path(project) if project else DEFAULT_PROJECT
     if not (root / "Assets").is_dir():
         return {"ok": False, "error": f"No Unity project (Assets folder) at {root}"}
@@ -150,7 +151,7 @@ def unity_configurator_read(project: str = "", catalog: str = "") -> dict[str, A
         args["select"] = {"paint": _usd_name(chosen["paints"])}
     return {"ok": True, "read_only": True, "catalog": str(catalogs[0]), "model": fields.get("modelName", "").strip('"'),
             "base_price": int(float(fields.get("basePrice") or 0)), "menus": summary, "defaults": chosen,
-            "options": menus, "missing_options": missing, "configurator_args": args,
+            **({} if brief is not False else {"options": menus}), "missing_options": missing, "configurator_args": args,
             "next_step": "configurator_build(prim_path=<car>, paint_targets=[<body mesh paths>], **configurator_args) "
                          "previews a paint variantSet; rims/calipers can follow the same pattern.",
             "colour_note": "Unity colour fields are sRGB; 'color' is converted to linear for USD shading."}
