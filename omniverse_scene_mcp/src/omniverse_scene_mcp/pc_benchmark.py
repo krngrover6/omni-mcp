@@ -49,22 +49,50 @@ _ONLINE = re.compile(r"@((?:https?|omniverse)://[^@]+)@")
 _LOCAL_LAYER = re.compile(r"@(\.{0,2}/?[^@:]+\.usda)@")
 
 
-def frame_cap(enabled: Any = None, dry_run: Any = True) -> dict[str, Any]:
-    """Kit: read (enabled=None) or set the app's frame cap (carb /app/runLoops/main/rateLimitEnabled). A runtime
-    setting only: not saved, gone after a restart. pc_benchmark(uncapped=True) turns it off while it measures and
-    always puts the old value back. Setting needs dry_run=False; reading never does."""
+_SAVED_CAPS: dict[str, Any] = {}
+VSYNC_SETTING = "/app/vsync"
+
+
+def _loop_caps(settings: Any) -> dict[str, dict[str, Any]]:
+    loops = settings.get("/app/runLoops") or {}
+    return {name: {"rate_limit": value.get("rateLimitEnabled"), "hz": value.get("rateLimitFrequency")}
+            for name, value in (loops.items() if isinstance(loops, dict) else []) if isinstance(value, dict)}
+
+
+def frame_cap(enabled: Any = None, restore: Any = False, dry_run: Any = True) -> dict[str, Any]:
+    """Kit: the app's frame caps. Kit runs several loops (main, present, rendering_N), each with its own rate limit,
+    plus vsync; any of them can hold the viewport at 30/60 FPS (seen live: lifting only main's cap left Composer at
+    29.7 FPS). enabled=None reads them all; enabled=False lifts every cap and vsync (remembering them), restore=True
+    puts back exactly what was there. Runtime settings only: never saved, gone after a restart. Setting needs
+    dry_run=False; reading never does."""
     try:
         import carb.settings
     except ImportError:
         return {"ok": False, "error": "Needs the live app (Composer or Isaac Sim)."}
     settings = carb.settings.get_settings()
-    before = settings.get(CAP_SETTING)
-    if isinstance(enabled, bool):
+    loops = _loop_caps(settings)
+    vsync = settings.get(VSYNC_SETTING)
+    before = {"was_enabled": settings.get(CAP_SETTING), "frequency_hz": settings.get(
+        "/app/runLoops/main/rateLimitFrequency"), "loops": loops, "vsync": vsync}
+    if enabled is False or restore is True:
         if dry_run is not False:
-            return {"ok": True, "dry_run": True, "was_enabled": before, "would_set": enabled}
-        settings.set(CAP_SETTING, enabled)
-    return {"ok": True, "was_enabled": before, "enabled": settings.get(CAP_SETTING),
-            "frequency_hz": settings.get("/app/runLoops/main/rateLimitFrequency")}
+            return {"ok": True, "dry_run": True, **before, "would": "restore" if restore is True else "lift caps"}
+        if restore is True:
+            for key, value in _SAVED_CAPS.items():
+                settings.set(key, value)
+            restored = len(_SAVED_CAPS)
+            _SAVED_CAPS.clear()
+            return {"ok": True, "restored": restored, **before, "loops": _loop_caps(settings)}
+        for name, cap in loops.items():
+            if cap["rate_limit"]:
+                key = f"/app/runLoops/{name}/rateLimitEnabled"
+                _SAVED_CAPS.setdefault(key, True)
+                settings.set(key, False)
+        if vsync:
+            _SAVED_CAPS.setdefault(VSYNC_SETTING, vsync)
+            settings.set(VSYNC_SETTING, False)
+        return {"ok": True, **before, "lifted": sorted(_SAVED_CAPS), "loops": _loop_caps(settings)}
+    return {"ok": True, **before}
 
 
 def online_assets(scene: str, depth: int = 2) -> list[str]:

@@ -2302,13 +2302,13 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
         loop = asyncio.get_running_loop()
         results = []
         cap = await asyncio.to_thread(_live_feature, "frame_cap", {})
-        if uncapped and cap.get("ok") and cap.get("was_enabled"):
+        if uncapped and cap.get("ok"):
             await asyncio.to_thread(_live_feature, "frame_cap", {"enabled": False, "dry_run": False})
         try:
             await _bench_scenes(files, results, loop, fps_window, open_timeout_s, cap, bool(uncapped))
         finally:
-            if uncapped and cap.get("ok") and cap.get("was_enabled"):
-                await asyncio.to_thread(_live_feature, "frame_cap", {"enabled": True, "dry_run": False})
+            if uncapped and cap.get("ok"):
+                await asyncio.to_thread(_live_feature, "frame_cap", {"restore": True, "dry_run": False})
         reopened = None
         if plan["reopen_after"]:
             reopened = await asyncio.to_thread(_live_feature, "scene_open",
