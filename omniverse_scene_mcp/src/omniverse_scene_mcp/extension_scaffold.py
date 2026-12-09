@@ -453,6 +453,52 @@ def window_text(title: str) -> dict[str, Any]:
     return {"ok": True, "read_only": True, "window": title, "visible": bool(window.visible), "texts": out}
 
 
+def _log_path() -> Path | None:
+    try:
+        import carb.settings
+        value = carb.settings.get_settings().get("/log/file")
+    except Exception:  # noqa: BLE001
+        return None
+    return Path(value) if value and Path(value).is_file() else None
+
+
+def _new_errors(log: Path | None, offset: int, name: str) -> list[str]:
+    """[Error] lines (and Python exception lines) Kit wrote to its log since offset."""
+    if log is None:
+        return []
+    try:
+        with log.open("rb") as stream:
+            stream.seek(offset)
+            text = stream.read(400_000).decode("utf-8", "replace")
+    except OSError:
+        return []
+    from .kit_logs import redact
+    keep = []
+    for line in text.splitlines():
+        mine = name in line and any(key in line for key in ("Error", "Traceback", 'File "'))
+        if "[Error]" in line or mine or re.match(r"^\s*\w+Error: ", line):
+            keep.append(redact(line.strip())[:300])
+    return keep[-12:]
+
+
+def _where_in_code(ext: Path, errors: list[str]) -> list[str]:
+    """Kit logs only the last line of a Python error; find the named attribute/name in the extension's .py files."""
+    names = set()
+    for line in errors:
+        for pattern in (r"has no attribute '(\w+)'", r"name '(\w+)' is not defined", r"No module named '([\w.]+)'"):
+            names.update(re.findall(pattern, line))
+    hits = []
+    for py in sorted(ext.rglob("*.py"))[:50]:
+        try:
+            lines = py.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for number, text in enumerate(lines, 1):
+            if any(re.search(rf"\b{re.escape(n)}\b", text) for n in names):
+                hits.append(f"{py.relative_to(ext).as_posix()}:{number}: {text.strip()[:120]}")
+    return hits[:8]
+
+
 def extension_try(folder: str, action: str = "load", dry_run: bool = True) -> dict[str, Any]:
     """Load your extension folder into the open app for this session only and show its windows;
     action='unload' removes it again. Preview first."""
@@ -500,6 +546,8 @@ def extension_try(folder: str, action: str = "load", dry_run: bool = True) -> di
                          "next restart; harmless)." if known else ".")) if not still else
                         "Kit kept it enabled: check the Console."}
     before = _window_titles()
+    log = _log_path()
+    log_offset = log.stat().st_size if log else 0
     manager.add_path(str(ext), omni.ext.ExtensionPathType.DIRECT_PATH)
     listed: list[Any] = []
     for _ in range(15):  # Kit scans new folders on its own update; make it apply now, then look again
@@ -524,9 +572,16 @@ def extension_try(folder: str, action: str = "load", dry_run: bool = True) -> di
     new_windows = sorted(_window_titles() - before)
     enabled = bool(manager.is_extension_enabled(name))
     shows = {title: window_text(title).get("texts", []) for title in new_windows[:3]}
-    return {"ok": enabled, "written": True, "plan": plan, "enabled_after": enabled, "kit_said_ok": ok,
-            "new_windows": new_windows, "windows_show": shows,
-            "note": ("Enabled for this session. " + (f"New window(s): {', '.join(new_windows)}. " if new_windows else
+    errors = _new_errors(log, log_offset, name)
+    return {"ok": enabled and not errors, "written": True, "plan": plan, "enabled_after": enabled,
+            "kit_said_ok": ok, "new_windows": new_windows, "windows_show": shows,
+            **({"console_errors": errors, "where_in_your_code": _where_in_code(ext, errors),
+                "fix_hint": "Kit's own error lines from the moment it started your extension (newest last). The "
+                            "Python error name + line usually point at the exact typo. Unload, fix, load again."}
+               if errors else {}),
+            "note": "Kit turned it on but its on_startup FAILED (see console_errors): nothing it builds exists. "
+                    "Unload with action='unload', fix the line, load again." if errors else
+                    ("Enabled for this session. " + (f"New window(s): {', '.join(new_windows)}. " if new_windows else
                      "No new window yet (a menu_window opens from its menu item). ") +
                      "Undo with action='unload'.") if enabled else
                     "Kit could not enable it: the app's Console (Window > Console) says why."}

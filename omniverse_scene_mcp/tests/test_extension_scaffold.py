@@ -59,3 +59,20 @@ def test_undoable_kind_uses_commands_not_direct_edits():
     assert 'execute("CreatePrim"' in code and 'execute("ChangeProperty"' in code
     assert "omni.kit.undo.group()" in code and "GetStageUpAxis" in code
     assert "DefinePrim" not in code and ".Set(" not in code  # direct edits would skip Ctrl+Z
+
+
+def test_errors_from_the_kit_log_and_the_line_in_your_code():
+    root = tempfile.mkdtemp()
+    folder = Path(es.extension_scaffold(root, name="broken", kind="window_button", dry_run=False)["directory"])
+    init = folder / "broken" / "__init__.py"
+    init.write_text(init.read_text(encoding="utf-8").replace("ui.Label(", "ui.Lable("), encoding="utf-8")
+    log = Path(root) / "kit.log"
+    log.write_text("old line [Error] before\n", encoding="utf-8")
+    offset = log.stat().st_size
+    with log.open("a", encoding="utf-8") as stream:
+        stream.write("[Info] fine\n[Error] [carb.scripting-python.plugin] AttributeError: module 'omni.ui' has no "
+                     "attribute 'Lable'\n[Error] [omni.ext.plugin] [ext: broken-0.1.0] Failed to startup\n")
+    errors = es._new_errors(log, offset, "broken")
+    assert len(errors) == 2 and "Lable" in errors[0]  # the old [Error] before the offset is not repeated
+    where = es._where_in_code(folder, errors)
+    assert len(where) == 1 and where[0].startswith("broken/__init__.py:") and "ui.Lable(" in where[0]
