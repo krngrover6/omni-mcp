@@ -72,3 +72,18 @@ def test_refuses_bad_input():
     assert not camera_walk.camera_walk(stage, [[0, 0, 0], [0.01, 0, 0]])["ok"]  # 1 cm: same spot
     assert not camera_walk.camera_walk(stage, [[0, 0, 0], [1, 0, 0]], path="/Nope/Cam")["ok"]
     assert features.FEATURES["camera_walk"].location == "stage"
+
+
+def test_points_can_be_prims():
+    stage = _stage("Z", 1.0)
+    from pxr import Gf, UsdGeom
+
+    door = UsdGeom.Xform.Define(stage, "/World/Door")
+    door.AddTranslateOp().Set(Gf.Vec3d(0, 5, 0))
+    box = UsdGeom.Cube.Define(stage, "/World/Box")  # size 2: centre (4, 5, 1), floor z = 0
+    box.AddTranslateOp().Set(Gf.Vec3d(4, 5, 1))
+    result = camera_walk.camera_walk(stage, [[0, 0, 0], "/World/Door", "/World/Box"])
+    assert result["ok"], result
+    assert result["plan"]["points_from_prims"] == {"/World/Door": [0.0, 5.0, 0.0], "/World/Box": [4.0, 5.0, 0.0]}
+    assert any("THROUGH" in w for w in result["warnings"])
+    assert not camera_walk.camera_walk(stage, [[0, 0, 0], "/World/Nothing"])["ok"]

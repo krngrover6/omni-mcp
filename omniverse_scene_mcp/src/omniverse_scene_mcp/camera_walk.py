@@ -73,6 +73,26 @@ def plan_walk(points: list[Any], z_up: bool, meters_per_unit: float, tcps: float
     return {"keys": keys, "legs": legs, "end": t, "metres": round(sum(l["metres"] for l in legs), 2)}
 
 
+def _prim_floor_point(stage: Any, path: str) -> list[float] | None:
+    """World centre of a prim's bounds, lowered to the bottom of the bounds (its floor); a prim without bounds
+    (an empty Xform used as a marker) gives its world position."""
+    if not Sdf.Path.IsValidPathString(path):
+        return None
+    prim = stage.GetPrimAtPath(path)
+    if not prim:
+        return None
+    box = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_], useExtentsHint=True)         .ComputeWorldBound(prim).ComputeAlignedRange()
+    up = 2 if UsdGeom.GetStageUpAxis(stage) == "Z" else 1
+    if not box.IsEmpty():
+        centre = list(box.GetMidpoint())
+        centre[up] = box.GetMin()[up]
+        return centre
+    xformable = UsdGeom.Xformable(prim)
+    if not xformable:
+        return None
+    return list(xformable.ComputeLocalToWorldTransform(Usd.TimeCode.Default()).ExtractTranslation())
+
+
 def _vec(a: float, b: float, h: float, z_up: bool) -> Any:
     return Gf.Vec3d(a, b, h) if z_up else Gf.Vec3d(a, h, b)
 
@@ -86,10 +106,22 @@ def camera_walk(stage: Any, points: Any, path: str = "/World/WalkCam", eye_heigh
     start_time (default: the timeline start). Preview first; one undo. Look through it: Viewport camera menu."""
     if Usd is None:
         return {"ok": False, "error": "USD Python bindings (pxr) are not available"}
-    if not isinstance(points, list) or not 2 <= len(points) <= MAX_POINTS or not all(
-            isinstance(p, (list, tuple)) and len(p) == 3 and all(isinstance(v, (int, float)) for v in p)
-            for p in points):
-        return {"ok": False, "error": f"points must be 2-{MAX_POINTS} [x, y, z] number triples"}
+    if not isinstance(points, list) or not 2 <= len(points) <= MAX_POINTS:
+        return {"ok": False, "error": f"points must be a list of 2-{MAX_POINTS} [x, y, z] triples or prim paths"}
+    from_prims: dict[str, list[float]] = {}
+    resolved = []
+    for p in points:
+        if isinstance(p, str):  # a prim (doorway marker, room Xform...): its world centre, on its floor
+            centre = _prim_floor_point(stage, p)
+            if centre is None:
+                return {"ok": False, "error": f"{p!r} is not a prim with geometry or a position"}
+            resolved.append(centre)
+            from_prims[p] = [round(v, 3) for v in centre]
+        elif isinstance(p, (list, tuple)) and len(p) == 3 and all(isinstance(v, (int, float)) for v in p):
+            resolved.append([float(v) for v in p])
+        else:
+            return {"ok": False, "error": f"each point must be [x, y, z] or a prim path, not {p!r}"}
+    points = resolved
     try:
         speed, turn_speed, eye, focal = (float(v) for v in (speed_m_s, turn_deg_s, eye_height_m, focal_length))
     except (TypeError, ValueError):
@@ -124,6 +156,10 @@ def camera_walk(stage: Any, points: Any, path: str = "/World/WalkCam", eye_heigh
     if end > stage.GetEndTimeCode():
         warnings.append(f"The timeline ends at {stage.GetEndTimeCode():g}; the walk ends at {end:.0f}. Set the "
                         f"timeline's End box to {math.ceil(end)} to see all of it.")
+    if from_prims:
+        plan["points_from_prims"] = from_prims
+        warnings.append("Prim points are their centres on their floor: the walk goes THROUGH each prim, so pick "
+                        "markers or doorways (empty Xforms), not furniture.")
     if parent_moved:
         warnings.append(f"{parent} is moved/rotated/scaled: the walk follows it (points are read as world points).")
     if dry_run is not False:
