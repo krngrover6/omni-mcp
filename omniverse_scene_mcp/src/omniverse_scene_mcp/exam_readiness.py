@@ -58,10 +58,10 @@ def studied_ideas(notes_root: Path | None = None) -> list[dict[str, Any]]:
     return ideas
 
 
-def exam_readiness(notes_root: Any = None) -> dict[str, Any]:
+def exam_readiness(notes_root: Any = None, brief: Any = True) -> dict[str, Any]:
     """Read-only: per exam domain and objective, what you studied (headings of your notes pages in
     exam-prep/my-notes), quiz accuracy, flashcards due, and the blank objectives worth the most exam share: what to
-    study or quiz next."""
+    study or quiz next. brief=False adds every objective with the note headings that matched it."""
     from .exam import bank, blueprint
     from .exam.progress import ProgressStore
 
@@ -144,6 +144,6 @@ def exam_readiness(notes_root: Any = None) -> dict[str, Any]:
             "quiz_answers": answered, "reviews_due": due, "next_steps": next_steps,
             "blank_objectives": [{k: b[k] for k in ("id", "objective", "exam_pct")} for b in blanks[:10]],
             "domains": [{k: d[k] for k in ("domain", "weight_pct", "objectives", "covered")} for d in domains],
-            "detail": domains, "ideas_read": len(ideas), "notes_pages": sorted({i["notes"] for i in ideas}),
+            **({} if brief is not False else {"detail": domains}), "ideas_read": len(ideas), "notes_pages": sorted({i["notes"] for i in ideas}),
             "how_sure": "'studied' = a heading in your notes matched the objective's keywords (the best match per "
                         "heading): a good map, not a guarantee. NVIDIA publishes no pass mark."}

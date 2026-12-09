@@ -176,7 +176,8 @@ def test_exam_readiness_twin_objectives_share_study():
     (folder / "beyond-basics").mkdir()
     (folder / "beyond-basics" / "index.html").write_text(
         "<h2>Why is my value ignored once the stage is composed?</h2>", encoding="utf-8")
-    result = exam_readiness.exam_readiness(notes_root=str(folder))
+    result = exam_readiness.exam_readiness(notes_root=str(folder), brief=False)
+    assert "detail" not in exam_readiness.exam_readiness(notes_root=str(folder))
     status = {row["id"]: row["status"] for dom in result["detail"] for row in dom["objectives_detail"]}
     for ids in pairs:
         assert len({status[i] for i in ids}) == 1, (ids, [status[i] for i in ids])
