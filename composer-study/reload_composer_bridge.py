@@ -74,6 +74,33 @@ def _swap_package_modules(modules: dict[str, Any]) -> None:
     sys.modules.update(modules)
 
 
+def refresh_stale_bytecode(package_dir):
+    """Rewrite every .pyc whose header (source mtime + size) no longer matches its source. Seen 2026-12-09: Kit's
+    FastFinder ran OLD code from such a .pyc on a fresh import, through four reloads. Copy of
+    omniverse_scene_mcp/bytecode_refresh.py (must work before the package is imported)."""
+    import py_compile
+    import struct
+
+    refreshed, failed = [], []
+    for source in sorted(Path(package_dir).glob("*.py")):
+        cached = Path(importlib.util.cache_from_source(str(source)))
+        try:
+            if not cached.is_file():
+                continue
+            header = cached.read_bytes()[:16]
+            stat = source.stat()
+            if len(header) == 16 and struct.unpack("<I", header[4:8])[0] != 0:
+                continue  # hash-based .pyc
+            if len(header) == 16 and struct.unpack("<II", header[8:16]) == (
+                    int(stat.st_mtime) & 0xFFFFFFFF, stat.st_size & 0xFFFFFFFF):
+                continue
+            py_compile.compile(str(source), cfile=str(cached), doraise=True)
+            refreshed.append(source.stem)
+        except Exception as error:  # noqa: BLE001 - never block a reload over a cache file
+            failed.append(f"{source.name}: {type(error).__name__}")
+    return {"refreshed": refreshed, "failed": failed}
+
+
 def _is_server(obj: Any) -> bool:
     """A LiveSceneControlServer (stock or extended subclass), judged by class names only (no attribute hooks run)."""
     return any(getattr(klass, "__name__", "") == SERVER_CLASS_NAME for klass in type(obj).__mro__)
@@ -282,7 +309,8 @@ async def _reload(
 
     # 1. Import the new code beside the running bridge and test it on temporary stages only.
     try:
-        start["ensure_scene_source"](workspace)
+        source_dir = start["ensure_scene_source"](workspace)
+        report["bytecode"] = refresh_stale_bytecode(Path(source_dir) / "omniverse_scene_mcp")
         _swap_package_modules({})
         importlib.invalidate_caches()
         kit_bridge = importlib.import_module("omniverse_scene_mcp.kit_bridge")
@@ -331,6 +359,13 @@ async def _reload(
             # Basic methods still work; capabilities/insight/authoring calls will report needs_bridge_update.
             report["status"] = "reloaded_without_extended_rpc"
             report["warning"] = f"Expected RPC {expected_version}; see the Script Editor output"
+        try:  # extra: name any module that did not come back fresh (never blocks the reload)
+            check = importlib.import_module("omniverse_scene_mcp.reload_check")
+            report["modules"] = check.module_freshness(old_modules, Path(check.__file__).parent)
+            if not report["modules"]["ok"]:
+                report["status"] = "reloaded_restart_recommended"
+        except Exception as error:  # noqa: BLE001
+            report["modules"] = {"ok": None, "plain": f"Module check skipped: {type(error).__name__}: {error}"}
         # The setup extension reads this variable when it (re)starts; keep its stock server off the bridge's port.
         stock_port = os.environ.get("OMNIVERSE_SCENE_CONTROL_PORT", "").strip() or "9910"
         if stock_port == str(port):

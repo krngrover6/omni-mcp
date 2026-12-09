@@ -66,6 +66,33 @@ def _swap_package_modules(modules):
     sys.modules.update(modules)
 
 
+def refresh_stale_bytecode(package_dir):
+    """Rewrite every .pyc whose header (source mtime + size) no longer matches its source. Seen 2026-12-09: Kit's
+    FastFinder ran OLD code from such a .pyc on a fresh import, through four reloads. Copy of
+    omniverse_scene_mcp/bytecode_refresh.py (must work before the package is imported)."""
+    import py_compile
+    import struct
+
+    refreshed, failed = [], []
+    for source in sorted(Path(package_dir).glob("*.py")):
+        cached = Path(importlib.util.cache_from_source(str(source)))
+        try:
+            if not cached.is_file():
+                continue
+            header = cached.read_bytes()[:16]
+            stat = source.stat()
+            if len(header) == 16 and struct.unpack("<I", header[4:8])[0] != 0:
+                continue  # hash-based .pyc
+            if len(header) == 16 and struct.unpack("<II", header[8:16]) == (
+                    int(stat.st_mtime) & 0xFFFFFFFF, stat.st_size & 0xFFFFFFFF):
+                continue
+            py_compile.compile(str(source), cfile=str(cached), doraise=True)
+            refreshed.append(source.stem)
+        except Exception as error:  # noqa: BLE001 - never block a reload over a cache file
+            failed.append(f"{source.name}: {type(error).__name__}")
+    return {"refreshed": refreshed, "failed": failed}
+
+
 def _run_self_tests():
     """Run every fixture-free test_* function of each self-test file; return passed, failed and per-file counts."""
     passed, failed, files = [], [], {}
@@ -116,6 +143,7 @@ async def reload_bridge():
 
         if usd.get_context().get_stage() is None:
             raise RuntimeError("No stage is open; open a stage and run the reload again")
+        report["bytecode"] = refresh_stale_bytecode(Path(scene_source) / "omniverse_scene_mcp")
         _swap_package_modules({})
         # Python caches each package folder's file list; modules added after Isaac started (kit_rpc.py,
         # authoring.py) stay invisible until the cache is refreshed.
@@ -164,6 +192,13 @@ async def reload_bridge():
             # Basic methods still work; capabilities/insight/authoring calls will report needs_bridge_update.
             report["status"] = "reloaded_without_extended_rpc"
             report["warning"] = f"Expected RPC {expected_version}; see the Script Editor output of start_mcp_bridge.py"
+        try:  # extra: name any module that did not come back fresh (never blocks the reload)
+            check = importlib.import_module("omniverse_scene_mcp.reload_check")
+            report["modules"] = check.module_freshness(old_modules, Path(check.__file__).parent)
+            if not report["modules"]["ok"]:
+                report["status"] = "reloaded_restart_recommended"
+        except Exception as error:  # noqa: BLE001
+            report["modules"] = {"ok": None, "plain": f"Module check skipped: {type(error).__name__}: {error}"}
     except Exception:
         report["error"] = traceback.format_exc(limit=4)
         _swap_package_modules(old_modules)
