@@ -2790,7 +2790,21 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
                               app=name, manual=manual)
             return {"target": "scene", "ok": False, "app": name, "reply": reply}
         report = await reload_module.wait_for_result(reload_module.result_path(name, _workspace_root()), since, wait)
-        return {"target": "scene", **reload_module.summarize(name, report, wait)}
+        summary = {"target": "scene", **reload_module.summarize(name, report, wait)}
+        if summary.get("ok"):
+            # Seen live 2026-12-09: a reload reported 'all modules fresh' yet Composer still ran an old function.
+            try:
+                fresh = await asyncio.to_thread(HttpSceneBridge(endpoint)._rpc, "feature_call",
+                                                {"tool": "bridge_code_check", "arguments": {}})
+            except Exception as exc:  # noqa: BLE001 - the check is extra; the reload itself succeeded
+                fresh = {"ok": False, "error": str(exc)[:200]}
+            if isinstance(fresh, dict) and fresh.get("ok"):
+                summary["code_check"] = fresh.get("plain")
+                if fresh.get("stale"):
+                    summary["stale_modules"] = fresh["stale"]
+                    summary["next"] = ("Old code is still running: call bridge_reload once more; if it stays, "
+                                       "restart the app.")
+        return summary
 
     @app.tool(name="bridge_reload_status")
     def bridge_reload_status(app: str | None = None) -> dict:
