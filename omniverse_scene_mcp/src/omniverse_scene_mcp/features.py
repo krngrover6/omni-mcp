@@ -217,6 +217,7 @@ _add("study_memory", "snippet_save:save_snippet snippet_find:find_snippets lesso
      "lesson_find:find_lessons", "local", "Knowledge & docs", "snippet_save lesson_add")
 _add("study_memory", "card_add:add_card card_due:due_cards card_answer:answer_card", "local",
      "Learning Python & homework", "card_add")
+_add("study_memory", "cards_from_mistakes", "local", "Learning Python & homework", "cards_from_mistakes")
 _add("value_story","scene_why_value:why_value scene_what_if:what_if", "stage", "Live insight")
 _add("session_lessons", "class_transcripts:find_transcripts class_session_plan:session_plan class_lesson:lesson "
      "class_check_claims:check_claims", "local", "Learning Python & homework")

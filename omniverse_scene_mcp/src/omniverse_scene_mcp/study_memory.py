@@ -273,3 +273,99 @@ def lessons_for_codes(codes: set[str]) -> dict[str, list[dict[str, str]]]:
     except Exception:  # noqa: BLE001 - lessons are extra; a broken file must not break a diagnosis
         return {}
     return out
+
+
+# ------------------------------------------------------------------------------------------------ cards from mistakes
+# A wrong quiz answer becomes a personal flashcard by itself (learning_exam_answer calls card_for_wrong_answer), and
+# cards_from_mistakes turns older wrong answers from exam progress into cards (preview first). One card per question:
+# source "quiz <id>", so answering wrong again never makes a second card (card_answer moves it as usual).
+_LETTERS = "ABCDEFGH"
+
+
+def _quiz_card(question: dict[str, Any], chosen: Any = None) -> dict[str, Any]:
+    qid = question["id"]
+    options = list(question.get("options") or [])
+    answer = [int(a) for a in (question.get("answer") or [])]
+    why = list(question.get("explanations") or [])
+    front = " ".join(str(question.get("stem", "")).split())
+    if question.get("usda"):
+        front += " (It has .usda files: open it with learning_exam_review.)"
+    letters = ", ".join(_LETTERS[i] for i in answer if i < len(_LETTERS))
+    front = f"[{qid}] {front}"[:300]
+    parts = [f"Right: {letters}."]
+    for index in answer:
+        if index < len(options):
+            parts.append(f"{_LETTERS[index]}: {options[index]}" + (f" ({why[index]})" if index < len(why) else ""))
+    picked = []
+    for value in chosen or []:
+        try:
+            index = _LETTERS.index(str(value).upper()) if str(value).isalpha() else int(value)
+        except (ValueError, TypeError):
+            continue
+        if index not in answer and index < len(options):
+            picked.append(f"You picked {_LETTERS[index]}: {why[index] if index < len(why) else options[index]}")
+    back = " ".join(parts + picked)[:800]
+    tags = ["auto", "quiz"] + [str(o) for o in question.get("objective_ids", [])][:4]
+    return {"front": front, "back": back, "tags": tags, "source": f"quiz {qid}"}
+
+
+def _has_source(cards: list[dict[str, Any]], source: str) -> bool:
+    return any(card.get("source") == source for card in cards)
+
+
+def card_for_wrong_answer(question_id: str, chosen: Any = None) -> dict[str, Any]:
+    """Called after a WRONG quiz answer: adds one flashcard for that question unless it already has one."""
+    from .exam import bank
+
+    question = bank._index().get(str(question_id))
+    if question is None:
+        return {"ok": False, "error": f"unknown question {question_id!r}"}
+    card = _quiz_card(question, chosen)
+    if _has_source(_load("cards"), card["source"]):
+        return {"ok": True, "added": False, "note": "This question already has a flashcard; it comes back with card_due."}
+    result = add_card(card["front"], card["back"], card["tags"], card["source"], dry_run=False)
+    return {"ok": result.get("ok", False), "added": bool(result.get("ok")), "card_id": result.get("card", {}).get("id"),
+            "note": "Saved as a flashcard: it comes back tomorrow with card_due."}
+
+
+def cards_from_mistakes(limit: Any = 20, dry_run: Any = True) -> dict[str, Any]:
+    """Turn your wrong practice-quiz answers (saved exam progress) into personal flashcards, one per question, skipping
+    questions that already have a card or that you answered right later. Preview first; dry_run=False adds them. New
+    wrong answers become cards by themselves (learning_exam_answer)."""
+    from .exam import bank
+    from .exam.progress import ProgressStore
+
+    count = max(1, min(100, int(limit) if isinstance(limit, int) and not isinstance(limit, bool) else 20))
+    history = ProgressStore().history(limit=500)
+    latest: dict[str, dict[str, Any]] = {}
+    for entry in history:  # newest first: the first one seen per question is its latest answer
+        latest.setdefault(str(entry.get("question_id")), entry)
+    cards = _load("cards")
+    plan, skipped = [], []
+    index = bank._index()
+    for qid, entry in latest.items():
+        if entry.get("is_correct"):
+            continue
+        question = index.get(qid)
+        if question is None:
+            skipped.append({"question": qid, "why": "not in the question bank any more"})
+            continue
+        card = _quiz_card(question, entry.get("chosen"))
+        if _has_source(cards, card["source"]):
+            skipped.append({"question": qid, "why": "already a flashcard"})
+            continue
+        plan.append(card)
+    plan = plan[:count]
+    result = {"ok": True, "dry_run": dry_run is not False, "new_cards": [{"front": c["front"], "back": c["back"]}
+                                                                        for c in plan], "skipped": skipped}
+    if dry_run is not False:
+        result["plain"] = (f"{len(plan)} wrong answer(s) would become flashcards. Call again with dry_run=False."
+                           if plan else "No wrong answers without a card: nothing to add.")
+        return result
+    added = []
+    for card in plan:
+        done = add_card(card["front"], card["back"], card["tags"], card["source"], dry_run=False)
+        if done.get("ok"):
+            added.append(done["card"]["id"])
+    result.update({"added_ids": added, "plain": f"Added {len(added)} flashcard(s): card_due shows them."})
+    return result

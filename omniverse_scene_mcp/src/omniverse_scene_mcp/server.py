@@ -1247,7 +1247,16 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
             )
         except (TypeError, ValueError, OSError) as exc:
             record = _error(f"Graded but not saved to progress: {exc}")
-        return {"ok": True, **graded, "progress": record}
+        result = {"ok": True, **graded, "progress": record}
+        if not graded["correct"] and isinstance(record, dict) and record.get("persisted"):
+            # A wrong answer becomes a personal flashcard by itself (one per question).
+            from . import study_memory
+
+            try:
+                result["flashcard"] = study_memory.card_for_wrong_answer(graded["question_id"], graded["chosen"])
+            except (OSError, ValueError, KeyError) as exc:
+                result["flashcard"] = {"ok": False, "error": f"no flashcard made: {exc}"}
+        return result
 
     @app.tool(name="learning_exam_progress")
     def learning_exam_progress() -> dict:
