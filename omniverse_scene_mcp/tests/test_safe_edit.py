@@ -129,3 +129,33 @@ def test_long_children_lists_are_trimmed_in_previews():
     trimmed = se._trim_children(big)["changes"][0]["before"]
     assert len(trimmed["children"]) == se.MAX_LISTED_CHILDREN + 1 and trimmed["children"][-1] == "... and 87 more"
     assert trimmed["translation"] == [0, 0, 0]
+
+
+def test_attribute_edits_the_snapshot_cannot_see_are_still_described():
+    from omniverse_scene_mcp import safe_edit
+
+    result = {"payload": {"path": "/World/Ball", "attribute": "visibility", "time": "default",
+                          "before": {"value": "inherited"}, "after": "invisible"}}
+    assert safe_edit._attribute_change(result) == ["/World/Ball: visibility inherited -> invisible"]
+    keyed = {"payload": {"path": "/B", "attribute": "radius", "time": 24, "before": {"value": 30.0}, "after": 90.0}}
+    assert safe_edit._attribute_change(keyed) == ["/B: radius at time 24 30 -> 90"]
+    assert safe_edit._attribute_change({"payload": {"path": "/B"}}) == []
+
+
+class ViewOnlyRouter(FakeRouter):
+    """Marked unsaved, but save_check says only the app's own viewport settings changed (seen live in Composer)."""
+
+    async def call(self, name, args):
+        if name == "save_check":
+            self.calls.append((name, dict(args)))
+            return {"ok": True, "files_with_real_changes": 0}
+        return await super().call(name, args)
+
+
+def test_checkpoint_still_taken_when_only_the_app_view_changed():
+    router = ViewOnlyRouter(unsaved=True)
+    move = {"path": "/World/Box", "translation": [1, 0, 0]}
+    preview = _run(router, "scene_move", move)
+    assert preview["safety_net"]["checkpoint_first"], preview["safety_net"]
+    applied = _run(router, "scene_move", move, confirm=preview["confirm"])
+    assert applied["ok"] and applied["safety_net"]["checkpoint"] and router.checkpoints

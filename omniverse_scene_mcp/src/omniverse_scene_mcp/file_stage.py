@@ -106,12 +106,18 @@ def readonly_stage(path: str | os.PathLike[str]) -> Iterator[Any]:
     states = {real: _file_state(real) for real in _layer_files(stage)}
     states[_normalize(file_path)] = root_state
     already_dirty = {layer.identifier for layer in _stage_layers(stage) if layer.dirty}
+    session = stage.GetSessionLayer()
+    session_text = session.ExportToString() if session is not None else None
 
     yield stage
 
     newly_dirty = sorted(
         layer.identifier for layer in _stage_layers(stage) if layer.dirty and layer.identifier not in already_dirty
     )
+    # A tool may try things in the anonymous session layer (variant_speed_test switches options there) and put it
+    # back exactly: the layer stays flagged dirty, but nothing changed and it is never written anywhere.
+    if session is not None and session.identifier in newly_dirty and session.ExportToString() == session_text:
+        newly_dirty.remove(session.identifier)
     changed = sorted(real for real, state in states.items() if _file_state(real) != state)
     if newly_dirty or changed:
         raise ReadOnlyViolation(f"Read-only session modified the scene: dirty layers={newly_dirty}, changed files={changed}")

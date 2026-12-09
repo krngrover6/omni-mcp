@@ -76,3 +76,24 @@ def test_bad_inputs_and_registration():
         assert not variant_speed.variant_speed_test(stage, "/Car/Body")["ok"]
         assert not variant_speed.variant_speed_test(stage, "/Car", variant_set="seats")["ok"]
     assert features.FEATURES["variant_speed_test"].location == "stage"
+
+
+def test_file_mode_guard_accepts_a_restored_session_layer_but_not_a_changed_one():
+    _require_pxr()
+    from pxr import Usd
+
+    from omniverse_scene_mcp import file_stage
+
+    with tempfile.TemporaryDirectory() as tmp:
+        _stage(Path(tmp))
+        path = str(Path(tmp) / "car.usda")
+        with file_stage.readonly_stage(path) as stage:  # switches options in the session layer, then restores
+            assert variant_speed.variant_speed_test(stage, "/Car")["ok"]
+        try:
+            with file_stage.readonly_stage(path) as stage:
+                with Usd.EditContext(stage, stage.GetSessionLayer()):
+                    stage.GetPrimAtPath("/Car").GetVariantSet("paint").SetVariantSelection("blue")
+        except file_stage.ReadOnlyViolation:
+            pass
+        else:
+            raise AssertionError("a session layer left changed must still trip the guard")

@@ -128,6 +128,18 @@ def describe_changes(before: dict[str, Any], after: dict[str, Any]) -> list[str]
     return lines
 
 
+def _attribute_change(result: Any) -> list[str]:
+    """For attribute edits the snapshot cannot see (visibility, radius, custom attributes): the tool's own before ->
+    after (seen live 2026-12-09: hiding a ball reported 'No change shows')."""
+    payload = result.get("payload") if isinstance(result, dict) else None
+    if not isinstance(payload, dict) or not payload.get("attribute") or "after" not in payload:
+        return []
+    old = payload.get("before")
+    old_value = old.get("value") if isinstance(old, dict) else old
+    when = "" if payload.get("time") in (None, "default") else f" at time {payload['time']}"
+    return [f"{payload.get('path')}: {payload['attribute']}{when} {_show(old_value)} -> {_show(payload['after'])}"]
+
+
 def _show(value: Any) -> str:
     """Short text for a snapshot value: [0, -2, 1.5] rather than (0.0, -2.0, 1.5) or 0.20000000298."""
     if isinstance(value, (list, tuple)):
@@ -141,9 +153,17 @@ async def _scene_state(call: Call) -> dict[str, Any]:
     layers, error = await _safe_call(call, "scene_layers", {})
     if error is not None or not isinstance(layers, dict) or _failed(layers):
         return {"known": False}
+    unsaved = bool(layers.get("has_unsaved_changes"))
+    if unsaved:
+        # Composer marks the file changed when only its own viewport size changed (seen live 2026-12-09: the
+        # checkpoint was skipped for that alone). save_check tells real edits from the app's own settings.
+        check, check_error = await _safe_call(call, "save_check", {})
+        if check_error is None and isinstance(check, dict) and check.get("ok") and \
+                check.get("files_with_real_changes") == 0:
+            unsaved = False
     return {"known": True, "stage": layers.get("stage_identifier"),
             "anonymous": bool(layers.get("root_layer_anonymous")),
-            "unsaved": bool(layers.get("has_unsaved_changes"))}
+            "unsaved": unsaved}
 
 
 async def _undo_count(call: Call) -> int | None:
@@ -390,7 +410,7 @@ async def _apply(call: Call, tool: str, arguments: dict[str, Any], paths: list[s
     result, error = await _safe_call(call, tool, {**arguments, "dry_run": False})
     error = error or _failed(result)
     after = await snapshot(call, paths)
-    changes = describe_changes(before, after)
+    changes = describe_changes(before, after) or _attribute_change(result)
     if error:
         return {**base, "ok": False, "step": "apply", "error": f"The edit failed: {error}", "result": result,
                 "changes": changes, "left_unchanged": not changes, **_restore_help(safety)}

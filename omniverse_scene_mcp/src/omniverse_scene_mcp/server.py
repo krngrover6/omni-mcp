@@ -2263,6 +2263,83 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
                                   f"{fps:g} -i frame_%04d.png -pix_fmt yuv420p run.mp4 (in that folder).")
         return result
 
+    _BEFORE_AFTER: dict = {}
+
+    async def _capture_png(folder: Any, name: str, width: int, settle_s: float = 1.0) -> tuple[str | None, str]:
+        """One viewport picture saved as folder/name (waits for the file); (path, problem)."""
+        await asyncio.sleep(max(0.2, min(float(settle_s), 10.0)))
+        capture = await asyncio.to_thread(router._scene.capture_viewport, str(folder), width=width, height=None)
+        if not capture.get("ok"):
+            return None, str(capture.get("message") or capture.get("error"))[:200]
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 10
+        ready = None
+        while loop.time() < deadline:
+            state = await asyncio.to_thread(router._scene.capture_status, capture["path"])
+            if not state.get("ok") or state.get("ready"):
+                ready = state.get("resized_path") or (capture["path"] if state.get("ready") else None)
+                break
+            await asyncio.sleep(0.2)
+        if not ready:
+            return None, "the picture was not written in time (is the viewport visible?)"
+        final = os.path.join(str(folder), name)
+        os.replace(ready, final)
+        if capture["path"] != ready and os.path.exists(capture["path"]):
+            os.remove(capture["path"])
+        return final, ""
+
+    @app.tool(name="before_after_start")
+    async def before_after_start(name: str = "edit", width: int = 900) -> dict:
+        """Composer / Isaac Sim, live, step 1 of 2: take the 'before' viewport picture and remember the layer texts
+        (click_snapshot). Then make your edit (clicks or a tool) WITHOUT moving the camera, and call
+        before_after_finish: one page with both pictures, where the picture changed, and every .usda line the edit
+        wrote, explained. Read-only. (It resets click_snapshot, which click_changes/click_python share.)"""
+        if isinstance(width, bool) or not isinstance(width, int) or not 200 <= width <= 2048:
+            return _error("width must be 200-2048 px", target="scene")
+        snap = await asyncio.to_thread(_live_feature, "click_snapshot", {})
+        if not snap.get("ok"):
+            return _error(snap.get("error") or "click_snapshot failed (is the app open?)", target="scene")
+        safe = "".join(c if c.isalnum() else "_" for c in name)[:30] or "edit"
+        folder = Path(__file__).resolve().parents[3] / "before_after" / f"{time.strftime('%Y%m%d_%H%M%S')}_{safe}"
+        folder.mkdir(parents=True, exist_ok=True)
+        before, problem = await _capture_png(folder, "before.png", width, 0.5)
+        if not before:
+            return _error(f"before picture failed: {problem}", target="scene")
+        _BEFORE_AFTER.clear()
+        _BEFORE_AFTER.update(folder=str(folder), before=before, width=width, name=name)
+        return {"ok": True, "read_only": True, "target": "scene", "before": before,
+                "next": "Make the edit now (do not move the camera), then call before_after_finish()."}
+
+    @app.tool(name="before_after_finish")
+    async def before_after_finish(settle_s: float = 1.0) -> dict:
+        """Composer / Isaac Sim, live, step 2 of 2 (after before_after_start and your edit): take the 'after'
+        picture with the same size, compare the two (how many pixels changed and where), list what the edit wrote
+        per layer (click_changes, each line explained), and write before_after.html next to both pictures.
+        Read-only."""
+        from . import before_after, render_helper
+
+        if not _BEFORE_AFTER:
+            return _error("Call before_after_start first (it takes the 'before' picture).", target="scene")
+        folder = Path(_BEFORE_AFTER["folder"])
+        after, problem = await _capture_png(folder, "after.png", _BEFORE_AFTER["width"], settle_s)
+        if not after:
+            return _error(f"after picture failed: {problem}", target="scene")
+        changes = await asyncio.to_thread(_live_feature, "click_changes", {})
+        pixels = await asyncio.to_thread(render_helper.compare_screenshots, _BEFORE_AFTER["before"], after,
+                                         tolerance=8)
+        where = (before_after.where_changed(pixels.get("regions", []), pixels.get("changed_percent"))
+                 if pixels.get("ok") else f"Pixel comparison not possible: {pixels.get('error')}")
+        title = f"Before / after: {_BEFORE_AFTER['name']}"
+        page = folder / "before_after.html"
+        page.write_text(before_after.page_html(_BEFORE_AFTER["before"], after, title, where,
+                                               changes if changes.get("ok") else None), encoding="utf-8")
+        layers = [f"{c.get('layer')}: +{c.get('added', 0)} / -{c.get('removed', 0)} lines"
+                  for c in (changes.get("changes") or [])]
+        return {"ok": True, "read_only": True, "target": "scene", "page": str(page), "before": _BEFORE_AFTER["before"],
+                "after": after, "picture_change": where, "changed_percent": pixels.get("changed_percent"),
+                "layers_changed": layers,
+                "plain": f"{where} Layers: {', '.join(layers) if layers else 'none changed'}. Open {page.name}."}
+
     @app.tool(name="pc_benchmark")
     async def pc_benchmark(scenes: list[str] | None = None, fps_seconds: float = 8.0, open_timeout_s: float = 300.0,
                            reopen_original: bool = True, uncapped: bool = False, dry_run: bool = True) -> dict:
