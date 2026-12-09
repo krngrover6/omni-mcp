@@ -58,3 +58,8 @@ with its own Python solution (tests).
 - Stale code root cause (2026-12-09): Kit's FastFinder accepted out-of-date .pyc files; the reload scripts now
   rewrite them first (bytecode_refresh). Next ideas: rims/calipers from unity_configurator_read as more variant menus
   (needs a car with separate rim/caliper prims), camera_walk from picked prims (points = selection centres).
+
+## Added 2026-12-10
+
+- `offline_pack`: internet assets (MDL/textures/arcs, binary layers too) -> local copies keeping the URL folders, MDL textures followed, .bak first; preview is offline. Leftover `delete` arcs ignored (FactoryProps Pallet_C1).
+- `demo_ready_check`: one verdict before showing a scene (internet files, missing USD vs textures, units, empty refs, GPU). asset_paths_report no longer calls Composer's .metricsAssembler helpers or deleted leftovers problems.

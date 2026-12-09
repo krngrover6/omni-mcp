@@ -246,9 +246,20 @@ def asset_paths_report(scene: str) -> dict[str, Any]:
     used_missing = {str(Path(str(u)).resolve()).lower() for u in unresolved if ":" in str(u) or Path(str(u)).is_absolute()}
     counts: Counter[str] = Counter()
     rows = []
+    from .offline_pack import _deleted_only
+
     for layer in layers:
         base = Path(layer.realPath).parent if layer.realPath else root.parent
+        leftovers = _deleted_only(layer)  # 'delete payload = @https://...@' left by a repoint: not loaded
         for asset in sorted(set(_all_asset_paths(layer))):
+            if asset in leftovers:
+                counts["deleted_leftover"] += 1
+                continue
+            if asset.endswith(".metricsAssembler"):
+                # Composer's Metrics Assembler writes and fills this helper layer when it opens the file; it is not
+                # on disk and not a broken link (seen 2026-12-10: 22 of them in the course Factory.usd).
+                counts["app_helper"] += 1
+                continue
             kind, path = _kind_of(asset, base)
             missing = path is not None and not path.exists()
             stale = missing and str(path.resolve()).lower() not in used_missing
