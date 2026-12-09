@@ -2412,7 +2412,8 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
         plain = "; ".join(f"{os.path.basename(r['scene'])}: opens in {r.get('open_seconds')} s"
                           f"{' (loads online assets)' if r.get('online_assets') else ''}, {r.get('median_fps')} FPS"
                           f"{' = the app cap' if r.get('capped') else ''} (low {r.get('low_fps')}), "
-                          f"GPU +{r.get('gpu_rise_mb')} MB" for r in good)
+                          (f"GPU +{r['gpu_rise_mb']} MB" if r.get("gpu_rise_mb") is not None else
+                           f"GPU {r.get('gpu_used_mb')} MB used") for r in good)
         compared = [c["plain"] for r in good for c in r.get("compared", [])]
         notes = []
         if any(r.get("capped") for r in good):
@@ -2465,6 +2466,10 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
                    "uncapped": uncapped, "online_assets": bench.online_assets(path)}
             cap_hz = None if uncapped else cap.get("frequency_hz") if cap.get("was_enabled") else None
             run["capped"] = bench.capped(run.get("median_fps"), cap_hz)
+            if isinstance(run.get("gpu_rise_mb"), int) and run["gpu_rise_mb"] < 0:
+                # Seen live: Day04 -> Day05 gave -205 MB (the previous scene's memory was freed): not a rise.
+                run["gpu_rise_mb"] = None
+                run["gpu_note"] = "the previous scene's memory was freed: compare gpu_used_mb instead"
             results.append({"ok": True, **bench.record_run(run)})
 
     @app.tool(name="portfolio_turntable")

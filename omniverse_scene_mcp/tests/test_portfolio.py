@@ -65,3 +65,13 @@ def test_bad_inputs_and_registration():
     assert not portfolio.pose_camera(stage, "/OmniverseKit_Persp", "/World/Nope")["ok"]
     assert not portfolio.pose_camera(stage, "/OmniverseKit_Persp", "/World/Car", index=40, frames=36)["ok"]
     assert features.FEATURES["turntable_pose"].location == "kit"
+
+
+def test_wide_viewport_moves_the_camera_back():
+    _require_pxr()
+    stage = _stage("Y")
+    normal = portfolio.pose_camera(stage, "/OmniverseKit_Persp", "/World/Car", 0, 36, 20.0, 1.2)["distance_m"]
+    wide = portfolio.pose_camera(stage, "/OmniverseKit_Persp", "/World/Car", 0, 36, 20.0, 1.2,
+                                 aspect=877 / 346)["distance_m"]
+    assert wide > normal * 1.4, (normal, wide)
+    portfolio.pose_camera(stage, "/OmniverseKit_Persp", "/World/Car", restore=True)

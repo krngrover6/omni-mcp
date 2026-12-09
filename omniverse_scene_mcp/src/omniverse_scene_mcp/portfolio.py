@@ -26,16 +26,21 @@ def orbit_eye(centre: tuple[float, float, float], distance: float, angle_deg: fl
     return (cx + flat * math.sin(theta), cy + high, cz + flat * math.cos(theta)), (0.0, 1.0, 0.0)
 
 
-def _fit_distance(camera: Any, radius: float, margin: float) -> float:
+def _fit_distance(camera: Any, radius: float, margin: float, aspect: Any = None) -> float:
     focal = camera.GetFocalLengthAttr().Get() or 18.15
     horizontal = camera.GetHorizontalApertureAttr().Get() or 20.955
     vertical = camera.GetVerticalApertureAttr().Get() or horizontal * 9 / 16
+    if isinstance(aspect, (int, float)) and aspect > 0:
+        # The viewport shows horizontal / aspect of height (seen live: an 877x346 viewport cut the scene's sides
+        # off when the camera's own verticalAperture was used).
+        vertical = min(vertical, horizontal / aspect)
     fov = 2 * math.atan(min(horizontal, vertical) / (2 * focal))
     return radius * margin / math.sin(fov / 2)
 
 
 def pose_camera(stage: Any, camera_path: str, target: str, index: Any = 0, frames: Any = 36,
-                elevation_deg: Any = 20.0, margin: Any = 1.2, restore: Any = False) -> dict[str, Any]:
+                elevation_deg: Any = 20.0, margin: Any = 1.2, restore: Any = False,
+                aspect: Any = None) -> dict[str, Any]:
     """Pure-USD core of turntable_pose (testable without Kit)."""
     from pxr import Gf, Sdf, Usd, UsdGeom
 
@@ -58,7 +63,7 @@ def pose_camera(stage: Any, camera_path: str, target: str, index: Any = 0, frame
         return {"ok": False, "error": f"{target} has no geometry to orbit around"}
     centre = box.GetMidpoint()
     radius = max(box.GetSize().GetLength() / 2, 1e-6)
-    distance = _fit_distance(UsdGeom.Camera(camera_prim), radius, float(margin))
+    distance = _fit_distance(UsdGeom.Camera(camera_prim), radius, float(margin), aspect)
     up_axis = str(UsdGeom.GetStageUpAxis(stage))
     eye, up = orbit_eye(tuple(centre), distance, 360.0 * index / frames, float(elevation_deg), up_axis)
     world = Gf.Matrix4d().SetLookAt(Gf.Vec3d(*eye), Gf.Vec3d(centre), Gf.Vec3d(*up)).GetInverse()
@@ -130,4 +135,10 @@ def turntable_pose(target: str = "/World", index: int = 0, frames: int = 36, ele
     camera = str(getattr(viewport, "camera_path", "") or "") if viewport else ""
     if not stage or not camera:
         return {"ok": False, "error": "No open stage or active viewport camera."}
-    return pose_camera(stage, camera, target, index, frames, elevation_deg, margin, restore)
+    aspect = None
+    try:
+        width, height = (int(v) for v in viewport.resolution)
+        aspect = width / height if width > 0 and height > 0 else None
+    except Exception:  # noqa: BLE001 - no resolution: fall back to the camera's own aperture
+        aspect = None
+    return pose_camera(stage, camera, target, index, frames, elevation_deg, margin, restore, aspect)
