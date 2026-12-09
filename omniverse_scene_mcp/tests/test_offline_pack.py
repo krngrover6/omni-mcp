@@ -55,7 +55,8 @@ def _fake_fetch(calls: list[str]):
         dest.parent.mkdir(parents=True, exist_ok=True)
         if url.endswith(".mdl"):
             dest.write_text('mdl 1.6;\nexport material M() = material(surface: material_surface(\n'
-                            '  texture_2d("./Carpaint_02_Normal.png") ));\n// "/nvidia/core.png" is the app\'s\n',
+                            '  texture_2d("./Carpaint_02_Normal.png") ));\n// "/nvidia/core.png" is the app\'s\n'
+                            'anno::thumbnail("./.thumbs/Carpaint_02.png")\n',
                             encoding="utf-8")
         else:
             dest.write_bytes(b"png")
@@ -85,7 +86,7 @@ def test_preview_is_offline_and_skips_leftovers():
             assert result["layers_to_rewrite"] == ["mat.usda"]
             assert result["binary_layers_left_alone"] == ["lib.usd"]
             row = next(r for r in result["remote"] if r["url"] == MDL_URL)
-            assert row["to"].startswith("offline_assets/omniverse-content-production.s3.us-west-2.amazonaws.com/")
+            assert row["to"] == "offline_assets/nv/Materials/Carpaint/Carpaint_02.mdl", row["to"]
         finally:
             os.environ.pop("OMNIVERSE_ROOT", None)
 
@@ -110,6 +111,7 @@ def test_apply_downloads_dependencies_and_rewrites_text_layer_only():
             assert result["ok"] and not result["failed"], result
             assert f"{S3}/Carpaint_02_Normal.png" in calls  # the MDL's own texture followed
             assert not any("nvidia/core" in c for c in calls)  # app search-path files are not fetched
+            assert not any(".thumbs" in c for c in calls)  # browser thumbnails are not needed
             assert OLD_PALLET not in calls
             assert result["rewritten"] == [{"layer": "mat.usda", "paths_changed": 1}], result["rewritten"]
             assert (Path(tmp) / "mat.usda.bak").is_file()
@@ -137,3 +139,39 @@ def test_unsafe_urls_bad_input_and_registration():
     assert offline_pack.local_copy_path("https://h.com/a/b.mdl", Path("x")) == Path("x", "h.com", "a", "b.mdl")
     assert not offline_pack.offline_pack("C:/nowhere/none.usda")["ok"]
     assert features.FEATURES["offline_pack"].location == "local"
+
+
+def test_repair_fetches_what_an_earlier_run_missed_and_reuses_old_folder_names():
+    _require_pxr()
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["OMNIVERSE_ROOT"] = tmp
+        try:
+            scene = _project(Path(tmp))
+            original = offline_pack._fetch
+            calls: list[str] = []
+            offline_pack._fetch = _fake_fetch(calls)
+            try:
+                offline_pack.offline_pack(str(scene), dry_run=False)
+                texture = Path(tmp, "offline_assets", "nv", "Materials", "Carpaint", "Carpaint_02_Normal.png")
+                assert texture.is_file()
+                texture.unlink()  # as if the download of the texture had failed
+                preview = offline_pack.offline_pack(str(scene))
+                assert preview["pack_incomplete"] == [f"{S3}/Carpaint_02_Normal.png"], preview
+                calls.clear()
+                fixed = offline_pack.offline_pack(str(scene), dry_run=False)
+                assert calls == [f"{S3}/Carpaint_02_Normal.png"] and texture.is_file(), (calls, fixed)
+                assert "pack_incomplete" not in offline_pack.offline_pack(str(scene))
+            finally:
+                offline_pack._fetch = original
+        finally:
+            os.environ.pop("OMNIVERSE_ROOT", None)
+    with tempfile.TemporaryDirectory() as tmp:
+        pack = Path(tmp)
+        old = pack / "omniverse-content-production.s3.us-west-2.amazonaws.com" / "M" / "a.mdl"
+        old.parent.mkdir(parents=True)
+        old.write_text("mdl 1.6;", encoding="utf-8")
+        url = "https://omniverse-content-production.s3.us-west-2.amazonaws.com/M/a.mdl"
+        assert offline_pack.local_copy_path(url, pack) == old  # a copy made before the short name is reused
+        assert offline_pack.local_copy_path(url.replace("a.mdl", "b.mdl"), pack) == pack / "nv" / "M" / "b.mdl"
+        dep = offline_pack._dep_dest(url, old, url.replace("a.mdl", "tex/t.png"), pack)
+        assert dep == old.parent / "tex" / "t.png"  # dependencies stay in the parent's own folder tree

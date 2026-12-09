@@ -30,6 +30,12 @@ _TEXTURE_IN_MDL = re.compile(r'"([^"\n]+\.(?:png|jpe?g|exr|hdr|tga|tiff?|dds|ktx
 _MDL_IMPORT = re.compile(r"^\s*(?:import|using)\s+(\.{1,2}::[\w:]+)", re.M)
 PACK_DIR = "offline_assets"
 MAX_FILES = 300
+# NVIDIA's content bucket gets a short folder name: its 56-character host name pushed deep texture paths past
+# Windows' 260-character limit (seen 2026-12-10 in the course Factory: dirt_slight4.jpg could not be written).
+NV_FOLDER = "nv"
+NV_HOST = "omniverse-content-production.s3.us-west-2.amazonaws.com"
+_NV_HOSTS = {NV_HOST, "omniverse-content-production.s3-us-west-2.amazonaws.com"}
+_SKIP_DEPS = ("/.thumbs/",)  # MDL thumbnail annotations: browser pictures, never rendered
 
 
 def _safe_parts(url: str) -> list[str] | None:
@@ -47,19 +53,55 @@ def _safe_parts(url: str) -> list[str] | None:
 
 
 def local_copy_path(url: str, pack_root: Path) -> Path | None:
+    """Where a URL's copy lives: <pack>/<host folder>/<URL path>. An older copy under the full host name is reused."""
     parts = _safe_parts(url)
-    return pack_root.joinpath(*parts) if parts else None
+    if not parts:
+        return None
+    legacy = pack_root.joinpath(*parts)
+    if parts[0] in _NV_HOSTS:
+        short = pack_root.joinpath(NV_FOLDER, *parts[1:])
+        return legacy if legacy.is_file() and not short.is_file() else short
+    return legacy
+
+
+def _url_of(local: Path, pack_root: Path) -> str | None:
+    """Back from a file in the pack to its URL (the folder under the pack is the host, 'nv' = NVIDIA's bucket)."""
+    try:
+        parts = local.relative_to(pack_root).parts
+    except ValueError:
+        return None
+    if len(parts) < 2:
+        return None
+    host = NV_HOST if parts[0] == NV_FOLDER else parts[0]
+    return "https://" + host + "/" + "/".join(urllib.parse.quote(p) for p in parts[1:])
+
+
+def _dep_dest(parent_url: str, parent_dest: Path, dep_url: str, pack_root: Path) -> Path | None:
+    """A dependency goes into the SAME folder tree as the file that needs it, so its relative path keeps working."""
+    parent, dep = _safe_parts(parent_url), _safe_parts(dep_url)
+    if not parent or not dep:
+        return None
+    if parent[0] == dep[0] or {parent[0], dep[0]} <= _NV_HOSTS:
+        tree = parent_dest.parents[len(parent) - 2]
+        return tree.joinpath(*dep[1:])
+    return local_copy_path(dep_url, pack_root)
+
+
+def _long(path: Path) -> str:
+    """Windows long-path form for writing (a safety net past 260 characters)."""
+    text = str(path.resolve())
+    return "\\\\?\\" + text if os.name == "nt" and len(text) > 240 and not text.startswith("\\\\?\\") else text
 
 
 def _fetch(url: str, dest: Path, max_bytes: int) -> int:
     """Download one https file to dest (via a .part file). Returns its size. Tests replace this function."""
     if not url.lower().startswith(("https://", "http://")):
         raise ValueError("only http(s) can be downloaded")
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    os.makedirs(_long(dest.parent), exist_ok=True)
     part = dest.with_name(dest.name + ".part")
     size = 0
     request = urllib.request.Request(url, headers={"User-Agent": "omniverse-scene-mcp offline_pack"})
-    with urllib.request.urlopen(request, timeout=60) as response, open(part, "wb") as out:  # noqa: S310 - http(s) only
+    with urllib.request.urlopen(request, timeout=60) as response, open(_long(part), "wb") as out:  # noqa: S310
         while True:
             block = response.read(1 << 16)
             if not block:
@@ -68,8 +110,28 @@ def _fetch(url: str, dest: Path, max_bytes: int) -> int:
             if size > max_bytes:
                 raise ValueError(f"larger than the size left in the budget ({max_bytes // (1 << 20)} MB)")
             out.write(block)
-    os.replace(part, dest)
+    os.replace(_long(part), _long(dest))
     return size
+
+
+def _incomplete(pack_root: Path) -> list[tuple[str, Path]]:
+    """Files already in the pack whose own dependencies are missing (an earlier run stopped or failed)."""
+    out: list[tuple[str, Path]] = []
+    if not pack_root.is_dir():
+        return out
+    for folder, _dirs, files in os.walk(pack_root):
+        for name in files:
+            local = Path(folder) / name
+            if local.suffix.lower() not in (".mdl", ".usda", ".usd", ".usdc"):
+                continue
+            url = _url_of(local, pack_root)
+            if not url:
+                continue
+            for dep in _dependencies_of(local, url):
+                dest = _dep_dest(url, local, dep, pack_root)
+                if dest is not None and not dest.is_file() and (dep, dest) not in out:
+                    out.append((dep, dest))
+    return out
 
 
 def _asset_paths(layer: Any) -> list[str]:
@@ -136,7 +198,8 @@ def _dependencies_of(local: Path, url: str) -> list[str]:
                 elif asset and not os.path.isabs(asset) and not re.match(r"^[A-Za-z]:", asset) and (
                         asset.startswith(".") or "/" in asset):
                     out.append(urllib.parse.urljoin(url, asset))
-    return [u for u in dict.fromkeys(out) if u.lower().startswith(("http://", "https://"))]
+    return [u for u in dict.fromkeys(out) if u.lower().startswith(("http://", "https://"))
+            and not any(skip in u for skip in _SKIP_DEPS)]
 
 
 def _rel(target: Path, layer_dir: Path) -> str:
@@ -181,7 +244,8 @@ def offline_pack(scene: str, dry_run: Any = True, max_mb: Any = 500, allow_binar
     leftover_note = ({"leftover_deleted_arcs": sorted(leftovers)[:10],
                       "leftover_note": "Written only as 'delete' items (left over after a repoint): not loaded, "
                                        "harmless, not downloaded."} if leftovers else {})
-    if not uses:
+    incomplete = _incomplete(pack_root)
+    if not uses and not incomplete:
         return {"ok": True, "dry_run": dry_run is not False, "offline_ready": True, "layers": len(layers),
                 "remote": [], **leftover_note,
                 "next_step": "Nothing in this scene loads from the internet: it opens offline as is "
@@ -215,6 +279,10 @@ def offline_pack(scene: str, dry_run: Any = True, max_mb: Any = 500, allow_binar
         "remote": [shown(r) for r in rows[:40]], "more_remote": max(0, len(rows) - 40),
         "layers_to_rewrite": [os.path.basename(p) for p in edit_layers],
         "pack_folder": str(pack_root), **leftover_note}
+    if incomplete:
+        result["pack_incomplete"] = [u for u, _ in incomplete[:20]]
+        result["pack_incomplete_note"] = (f"{len(incomplete)} file(s) needed by copies already in the pack are not "
+                                          "there yet (an earlier run failed or stopped); dry_run=False fetches them.")
     if nucleus:
         result["nucleus_paths"] = nucleus[:20]
         result["nucleus_note"] = ("omniverse:// paths live on a Nucleus server; this tool cannot download them. Copy "
@@ -227,7 +295,7 @@ def offline_pack(scene: str, dry_run: Any = True, max_mb: Any = 500, allow_binar
                                  "pass allow_binary=True (a .bak is made first). Never use it on a master/converter "
                                  "file you must not change (e.g. nova_master.usd): repoint from a stronger layer.")
     if dry_run is not False:
-        need = sum(1 for r in rows if not r["have"])
+        need = sum(1 for r in rows if not r["have"]) + len(incomplete)
         result["next_step"] = (
             f"Preview only, no network used. {need} file(s) to download (plus whatever those files need, e.g. an "
             f"MDL's textures), {len(edit_layers)} layer(s) to rewrite. Apply with dry_run=False while online "
@@ -236,25 +304,24 @@ def offline_pack(scene: str, dry_run: Any = True, max_mb: Any = 500, allow_binar
 
     # ---- apply: download (with dependencies), then rewrite
     downloaded, failed, total = [], [], 0
-    queue = [(r["url"], r["local"]) for r in rows]
-    done: set[str] = set()
+    queue = [(r["url"], r["local"]) for r in rows] + incomplete
+    done: dict[str, Path] = {}
     while queue and len(done) < MAX_FILES:
         url, dest = queue.pop(0)
         if url in done or dest is None:
             continue
-        done.add(url)
+        done[url] = dest
         try:
             if not dest.is_file():
                 total += _fetch(url, dest, budget - total)
                 downloaded.append(str(dest.relative_to(path.parent)).replace("\\", "/"))
             for dep in _dependencies_of(dest, url):
                 if dep not in done:
-                    queue.append((dep, local_copy_path(dep, pack_root)))
+                    queue.append((dep, _dep_dest(url, dest, dep, pack_root)))
         except Exception as error:  # noqa: BLE001 - report each failed file, keep the others
             failed.append({"url": url, "error": f"{type(error).__name__}: {error}"[:200]})
     # downloaded USD files that themselves name https files: point them at their local copies too
-    for url in done:
-        dest = local_copy_path(url, pack_root)
+    for url, dest in done.items():
         if dest and dest.is_file() and dest.suffix.lower() in (".usda", ".usd", ".usdc"):
             layer = Sdf.Layer.FindOrOpen(str(dest))
             if layer is not None and any(_REMOTE.match(a) for a in _asset_paths(layer)):
@@ -271,9 +338,9 @@ def offline_pack(scene: str, dry_run: Any = True, max_mb: Any = 500, allow_binar
         # kept, and this one gets a dated name beside it.
         from .missing_files import backup_file
 
-        backups.append(os.path.basename(backup_file(layer_path)))
         changed = _rewrite(layer, pack_root, Path(layer_path).parent, only=have)
         if changed:
+            backups.append(os.path.basename(backup_file(layer_path)))  # the file on disk is still the old version
             layer.Save()
             written.append({"layer": os.path.basename(layer_path), "paths_changed": changed})
     still = sorted(set(r["url"] for r in rows) - have)
