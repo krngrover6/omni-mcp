@@ -63,3 +63,4 @@ with its own Python solution (tests).
 
 - `offline_pack`: internet assets (MDL/textures/arcs, binary layers too) -> local copies keeping the URL folders, MDL textures followed, .bak first; preview is offline. Leftover `delete` arcs ignored (FactoryProps Pallet_C1).
 - `demo_ready_check`: one verdict before showing a scene (internet files, missing USD vs textures, units, empty refs, GPU). asset_paths_report no longer calls Composer's .metricsAssembler helpers or deleted leftovers problems.
+- `missing_file_finder`: missing textures/MDL/USD the scene USES + same-named files in the project + relative fix; changes only the named files (backup first). Factory: 19 of 20 fixable (textures live in Assets/Material/textures). Not applied to NVIDIA originals.

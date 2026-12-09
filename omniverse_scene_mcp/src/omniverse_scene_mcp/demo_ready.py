@@ -68,7 +68,7 @@ def demo_ready_check(scene: str, budget_gb: Any = None, gpu: Any = True) -> dict
             _add(findings, "risk", f"{len(tex_missing)} texture/MDL file(s) missing on disk in {len(layers)} file(s) "
                  f"({', '.join(layers[:4])}{'...' if len(layers) > 4 else ''}), e.g. {tex_missing[0]['path']}: those "
                  "parts show plain/untextured (and a red error line in the app's console).",
-                 "texture_check; copy the textures in, or rebind with material_replace")
+                 "missing_file_finder (finds same-named files in the project and repoints them); texture_check")
         if absolute:
             _add(findings, "note", f"{len(absolute)} absolute path(s) (C:/...): fine on this computer, break when the "
                  "project is moved or zipped.", "asset_paths_fix")

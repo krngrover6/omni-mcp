@@ -19,8 +19,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
-import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -271,11 +269,9 @@ def offline_pack(scene: str, dry_run: Any = True, max_mb: Any = 500, allow_binar
             continue
         # Always a fresh backup of THIS version: an older .bak (seen 2026-12-10: nova_mat.usda.bak from 29 Nov) is
         # kept, and this one gets a dated name beside it.
-        backup = layer_path + ".bak"
-        if os.path.exists(backup):
-            backup = f"{layer_path}.{time.strftime('%Y%m%d_%H%M%S')}.bak"
-        shutil.copy2(layer_path, backup)
-        backups.append(os.path.basename(backup))
+        from .missing_files import backup_file
+
+        backups.append(os.path.basename(backup_file(layer_path)))
         changed = _rewrite(layer, pack_root, Path(layer_path).parent, only=have)
         if changed:
             layer.Save()

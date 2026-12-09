@@ -96,6 +96,7 @@ _add("extension_explain", "extension_explain:explain_extension", "local", "Proje
 _add("streaming_check", "streaming_ready_check", "local", "Projects")
 _add("offline_pack", "offline_pack", "local", "Assets & physics", "offline_pack")
 _add("demo_ready", "demo_ready_check", "local", "Assets & physics")
+_add("missing_files", "missing_file_finder", "local", "Assets & physics", "missing_file_finder")
 _add("rubric", "rubric_template", "local", "Learning Python & homework")
 _add("rubric", "rubric_check:check_rubric", "stage", "Learning Python & homework")
 _add("semantic_labels", "semantic_audit", "stage", "Live insight")
