@@ -481,7 +481,7 @@ _FLATTEN_MIN_CHARS = 200
 _FLATTEN_MAX_CHARS = 20_000
 _CHECKPOINT_TIP = (
     "Tip: scene_checkpoint(note='...', dry_run=False) keeps a restorable copy of the saved scene files; "
-    "scene_diff shows what changed since the last one."
+    "scene_diff shows what changed since the last one; scene_savepoint also keeps UNSAVED changes."
 )
 _LOG_LEVELS = ("verbose", "info", "warning", "error", "fatal")
 _ROBOT_FILE_HINT = (
@@ -984,12 +984,38 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
 
     @app.tool(name="scene_save")
     def scene_save(path: str, dry_run: Any = True) -> dict:
-        """Save the current live scene to a USD file; dry_run previews in-place save versus Save As."""
+        """Save the current live scene to a USD file; dry_run previews in-place save versus Save As. Both also list,
+        in plain sentences, what the save writes per file (save_preflight) and warn about changed assets (this tool
+        saves only the scene file + its sublayers; the app's own Ctrl+S would also rewrite changed assets)."""
         dry_run = dry_run is not False
+        preflight = _save_preflight_summary() if dry_run else None
         result = router._scene.save_scene(path, dry_run=dry_run)
-        if isinstance(result, dict) and "tip" not in result:
-            result = {**result, "tip": _CHECKPOINT_TIP}  # a suggestion only; saving itself is unchanged
+        if isinstance(result, dict):
+            if "tip" not in result:
+                result = {**result, "tip": _CHECKPOINT_TIP}  # a suggestion only; saving itself is unchanged
+            if preflight is not None:
+                result = {**result, "what_gets_written": preflight}
         return result
+
+    def _save_preflight_summary() -> dict | None:
+        """save_preflight from the live app, cut to what a person reads before saving (None without a live app)."""
+        if not callable(getattr(getattr(router._scene, "_bridge", None), "_rpc", None)):
+            return None
+        pre = _live_feature("save_preflight", {"limit": 8})
+        if not pre.get("ok"):
+            return {"available": False, "why": str(pre.get("error") or pre.get("message"))[:200]}
+        stack_roles = ("scene file", "sublayer")
+        files = [{"file": row.get("file"), "verdict": row.get("verdict"), "plain": row.get("plain"),
+                  **({"changes": row["changes"]} if row.get("changes") else {})}
+                 for row in pre.get("files", []) if row.get("role") in stack_roles]
+        assets = [row.get("file") for row in pre.get("files", [])
+                  if row.get("role") not in stack_roles and row.get("verdict") == "real changes"]
+        out = {"available": True, "files": files, "plain": pre.get("plain")}
+        if assets:
+            out["assets_not_saved_by_this_tool"] = assets
+            out["warning"] = ("These assets have unsaved changes: scene_save leaves them alone, but the app's own "
+                              "Ctrl+S would rewrite them. Undo those edits or make a .bak copy before Ctrl+S.")
+        return out
 
     @app.tool(name="learning_tutor")
     def learning_tutor(topic: str = "schemas", style: str = "lesson") -> dict:
@@ -2235,6 +2261,85 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
             result["gif"] = gif.get("path") or gif.get("error")
             result["mp4_hint"] = ("For an MP4 install ffmpeg, then: ffmpeg -framerate "
                                   f"{fps:g} -i frame_%04d.png -pix_fmt yuv420p run.mp4 (in that folder).")
+        return result
+
+    @app.tool(name="portfolio_turntable")
+    async def portfolio_turntable(target: str = "/World", frames: int = 36, elevation_deg: float = 20.0,
+                                  margin: float = 1.2, width: int = 800, fps: float = 12.0, out_dir: str | None = None,
+                                  dry_run: bool = True) -> dict:
+        """Composer / Isaac Sim, live: a turntable GIF of `target` for your CV or interviews. The ACTIVE viewport
+        camera circles the target (distance from its own lens so everything fits, elevation_deg above the ground),
+        one screenshot per step; then the camera goes back exactly where it was. Camera moves go into the session
+        layer only: your file is never changed or saved. Output folder (new): PNG frames, turntable.gif,
+        flipbook.html. Keep the app window visible."""
+        from pathlib import Path as _Path
+        from . import physics_video
+
+        if isinstance(frames, bool) or not isinstance(frames, int) or not 4 <= frames <= 180:
+            return _error("frames must be 4-180 pictures", target="scene")
+        name = "".join(c if c.isalnum() else "_" for c in target.strip("/").split("/")[-1] or "scene")[:30]
+        folder = _Path(out_dir) if out_dir else (_Path(__file__).resolve().parents[3] / "portfolio" /
+                                                  f"{name}_{time.strftime('%Y%m%d_%H%M%S')}")
+        first = await asyncio.to_thread(_live_feature, "turntable_pose",
+                                        {"target": target, "index": 0, "frames": frames,
+                                         "elevation_deg": elevation_deg, "margin": margin})
+        await asyncio.to_thread(_live_feature, "turntable_pose", {"target": target, "restore": True})
+        if not first.get("ok"):
+            return _error(first.get("error") or "the live app could not pose the camera", target="scene")
+        plan = {"pictures": frames, "folder": str(folder), "distance_m": first.get("distance_m"),
+                "estimated_minutes": round(frames * 0.8 / 60, 1)}
+        if dry_run is not False:
+            return {"ok": True, "dry_run": True, "target": "scene", "plan": plan,
+                    "note": "Preview (the camera was moved once and put back). dry_run=False records it."}
+        if folder.exists() and any(folder.iterdir()):
+            return _error(f"{folder} is not empty: give a new out_dir", target="scene")
+        loop = asyncio.get_running_loop()
+        saved: list[str] = []
+        problems: list[str] = []
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            for index in range(frames):
+                posed = await asyncio.to_thread(_live_feature, "turntable_pose",
+                                                {"target": target, "index": index, "frames": frames,
+                                                 "elevation_deg": elevation_deg, "margin": margin})
+                if not posed.get("ok"):
+                    problems.append(str(posed.get("error"))[:200])
+                    break
+                await asyncio.sleep(0.3)  # let the viewport redraw from the new camera
+                capture = await asyncio.to_thread(router._scene.capture_viewport, str(folder), width=width,
+                                                  height=None)
+                if not capture.get("ok"):
+                    problems.append(str(capture.get("message") or capture.get("error"))[:200])
+                    break
+                deadline = loop.time() + 10
+                ready = None
+                while loop.time() < deadline:
+                    state = await asyncio.to_thread(router._scene.capture_status, capture["path"])
+                    if not state.get("ok") or state.get("ready"):
+                        ready = state.get("resized_path") or (capture["path"] if state.get("ready") else None)
+                        break
+                    await asyncio.sleep(0.2)
+                if not ready:
+                    problems.append(f"picture {index + 1} was not written in time (is the viewport visible?)")
+                    break
+                final = folder / f"frame_{index:04d}.png"
+                os.replace(ready, final)
+                if capture["path"] != ready and os.path.exists(capture["path"]):
+                    os.remove(capture["path"])
+                saved.append(str(final))
+        finally:
+            restored = await asyncio.to_thread(_live_feature, "turntable_pose", {"target": target, "restore": True})
+        result: dict[str, Any] = {"ok": bool(saved) and not problems, "target": "scene", "plan": plan,
+                                  "frames_saved": len(saved), "folder": str(folder),
+                                  "camera_restored": bool(restored.get("ok")),
+                                  "note": "The camera is back; nothing in your file changed."}
+        if problems:
+            result["problems"] = problems
+        if saved:
+            result["flipbook"] = physics_video.flipbook_html(saved, str(folder / "flipbook.html"), fps,
+                                                             title=f"Turntable: {target}")
+            gif = await asyncio.to_thread(physics_video.make_gif, saved, str(folder / "turntable.gif"), fps)
+            result["gif"] = gif.get("path") or gif.get("error")
         return result
 
     @app.tool(name="physics_drift_compare")

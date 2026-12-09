@@ -233,6 +233,8 @@ TOOL_CATALOG: dict[str, list[dict[str, Any]]] = {
         _tool("joint_step_response", "Step a joint, measure overshoot/settling, get gain advice.",
               "joint_step_response(joint='/World/arm/j1')", True, True),
         _tool("physics_to_video", "Physics run -> PNGs + GIF + flipbook.", "physics_to_video(frames=120)", True, True),
+        _tool("portfolio_turntable", "Camera circles a prim -> PNGs + GIF for your CV (file untouched).",
+              "portfolio_turntable(target=\"/World\", frames=36)", True, True),
         _tool("sdg_pilot_run", "2-10 frame SDG test capture, judged at once: scale up or fix first.",
               "sdg_pilot_run(camera='/World/Camera', frames=6)", True, True),
         _tool("bridge_reload", "Reload Composer's / Isaac's bridge with the new MCP code, no Script Editor click "
