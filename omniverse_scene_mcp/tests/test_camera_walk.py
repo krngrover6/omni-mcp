@@ -12,6 +12,15 @@ def approx(a, b, tol=1e-6):
     return math.isclose(a, b, abs_tol=tol)
 
 
+def _require_pxr() -> None:
+    try:
+        import pxr  # noqa: F401
+    except ImportError:
+        import unittest
+
+        raise unittest.SkipTest("pxr not available")
+
+
 def _stage(up: str, mpu: float):
     try:
         from pxr import Usd, UsdGeom
@@ -75,8 +84,10 @@ def test_refuses_bad_input():
 
 
 def test_points_can_be_prims():
-    stage = _stage("Z", 1.0)
+    _require_pxr()
     from pxr import Gf, UsdGeom
+
+    stage = _stage("Z", 1.0)
 
     door = UsdGeom.Xform.Define(stage, "/World/Door")
     door.AddTranslateOp().Set(Gf.Vec3d(0, 5, 0))
