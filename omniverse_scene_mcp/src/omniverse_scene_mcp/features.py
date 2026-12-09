@@ -206,6 +206,7 @@ _add("sdg_coach", "sdg_actor_config_check", "local", "Simulation & screenshots",
 _add("sdg_coach", "sdg_where_am_i", "stage", "Simulation & screenshots")
 _add("sdg_expert", "sdg_design", "local", "Simulation & screenshots")
 _add("material_dedupe", "material_dedupe", "stage", "Lights/cameras/materials", "material_dedupe")
+_add("camera_walk", "camera_walk", "stage", "Lights/cameras/materials", "camera_walk")
 _add("physics_drift", "physics_drift_test", "kit", "Assets & physics", "physics_drift_test")
 _add("physics_drift", "session_try_apply session_try_restore", "kit", "Assets & physics")
 _add("scene_cleanup", "unused_cleanup", "stage", "Scene: change safely", "unused_cleanup")
