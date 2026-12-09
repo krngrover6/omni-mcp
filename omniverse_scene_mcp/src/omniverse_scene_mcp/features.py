@@ -147,6 +147,8 @@ _add("usda_explain", "usda_explain:explain_usda", "local", "Learning Python & ho
 _add("click_watch", "click_snapshot click_changes", "stage", "Live insight")
 _add("click_python", "click_python", "stage", "Live insight")
 _add("portfolio", "turntable_pose", "kit", "Simulation & screenshots")
+_add("variant_speed", "variant_speed_test", "stage", "Live insight")
+_add("pc_benchmark", "pc_benchmark_history", "local", "Health & connection")
 _add("extension_check", "extension_check:check_extension", "local", "Knowledge & docs")
 _add("mdl_info", "mdl_info", "local", "Knowledge & docs")
 _add("asset_structure", "asset_scaffold", "local", "Assets & physics", "asset_scaffold")

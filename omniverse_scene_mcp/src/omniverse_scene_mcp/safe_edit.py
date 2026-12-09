@@ -299,7 +299,8 @@ async def _preview(call: Call, tool: str, arguments: dict[str, Any], paths: list
         target = None
     code = secrets.token_hex(3)
     _PENDING[code] = {"fingerprint": _fingerprint(tool, arguments), "stage": state.get("stage"),
-                      "before": before, "created": now()}
+                      "before": before, "created": now(),
+                      "hidden_warnings": [w for w in (target or {}).get("warnings", []) if "will NOT show" in w]}
     return {
         **base, "ok": True, "step": "preview", "changed": False,
         "preview": _trim_children(_without_dry_run_hints(preview)),
@@ -384,6 +385,7 @@ async def _apply(call: Call, tool: str, arguments: dict[str, Any], paths: list[s
     else:
         safety["checkpoint"] = None
         safety["checkpoint_skipped"] = "checkpoint=False was passed." if not checkpoint else why
+    hidden = pending.get("hidden_warnings") or []
     undo_before = await _undo_count(call)
     result, error = await _safe_call(call, tool, {**arguments, "dry_run": False})
     error = error or _failed(result)
@@ -398,8 +400,9 @@ async def _apply(call: Call, tool: str, arguments: dict[str, Any], paths: list[s
                       "not on the router's undo history; use the checkpoint or Ctrl+Z in the app")
     return {
         **base, "ok": True, "step": "applied", "changed": True,
-        "changes": changes or ["No change shows in type, transform, material or children; the edit touched other "
-                               "attributes (see result), or nothing at all."],
+        "changes": changes or ([f"Written, but nothing shows, as the preview warned: {hidden[0]}"] if hidden else
+                               ["No change shows in type, transform, material or children; the edit touched other "
+                                "attributes (see result), or nothing at all."]),
         "prims_after": after,
         "result": _trim_children(result),
         "safety_net": safety,

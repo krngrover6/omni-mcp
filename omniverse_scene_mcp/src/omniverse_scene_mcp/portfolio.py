@@ -111,7 +111,7 @@ def _restore(stage: Any, camera_path: str) -> dict[str, Any]:
                 if parent is not None:
                     del parent.nameChildren[spec.name]
                 else:
-                    session.rootPrims.remove(spec)
+                    del session.rootPrims[spec.name]
     return {"ok": True, "restored": True, "camera": camera_path, "note": "The camera is back where it was."}
 
 

@@ -551,6 +551,37 @@ def _indent(text: str) -> str:
     return "\n".join("    " + line if line else line for line in text.splitlines())
 
 
+def _hidden_value_notes(stage: Any, old_layer: Any, layer: Any, limit: int = 5) -> list[str]:
+    """Values this layer now holds that the stage does NOT show, because a stronger layer also sets them (seen live
+    2026-12-09: a move written into day04_layout.usda stayed invisible under Day04.usda). Running the generated code
+    with the same pen gives the same invisible result, so say so."""
+    from pxr import Sdf
+
+    notes: list[str] = []
+    paths: list[Any] = []
+    layer.Traverse(Sdf.Path.absoluteRootPath, lambda p: paths.append(p) if p.IsPropertyPath() else None)
+    for path in paths:
+        spec = layer.GetPropertyAtPath(path)
+        if not isinstance(spec, Sdf.AttributeSpec) or not spec.HasDefaultValue():
+            continue
+        old = old_layer.GetPropertyAtPath(path)
+        if old is not None and old.HasDefaultValue() and old.default == spec.default:
+            continue
+        attr = stage.GetAttributeAtPath(path)
+        if not attr:
+            continue
+        stack = attr.GetPropertyStack()
+        winner = next((s for s in stack if s.HasDefaultValue() or getattr(s, "timeSamples", None)), None)
+        if winner is None or winner.layer == layer:
+            continue
+        notes.append(f"{path} is written into {layer.GetDisplayName()} but does NOT show: "
+                     f"{winner.layer.GetDisplayName()} is stronger and sets it too (Composer: 'Overridden in a "
+                     "stronger layer'). The code does the same; to see it, write with the pen on the stronger layer.")
+        if len(notes) >= limit:
+            break
+    return notes
+
+
 def click_python(stage: Any) -> dict[str, Any]:
     """The USD Python that does what your clicks did since click_snapshot: one block per change (prim defined, value
     set, op added, material bound, reference added, ...) with a plain 'what', plus the whole script ready for
@@ -581,6 +612,7 @@ def click_python(stage: Any) -> dict[str, Any]:
         modules |= result["modules"]
         if result["variant_note"]:
             notes.append(result["variant_note"])
+        notes.extend(_hidden_value_notes(stage, old_layer, layer))
         body = "\n\n".join(f"# {item['what']} ({item['prim']})\n{item['python']}" for item in result["items"])
         if layer == edit_layer:
             blocks.append(f"# --- {_name(layer, stage)} (the edit target: Python writes here by default) ---\n" + body)

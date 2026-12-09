@@ -176,3 +176,20 @@ def test_savepoint_restore_previews_then_puts_layers_back():
 def test_registered():
     assert features.FEATURES["scene_savepoint_restore"].mutates
     assert not features.FEATURES["scene_savepoint"].mutates and not features.FEATURES["click_python"].mutates
+
+
+def test_click_python_warns_when_a_stronger_layer_hides_the_value():
+    """Seen live 2026-12-09: a move written into a weak sublayer stayed invisible under the root layer."""
+    _require_pxr()
+    from pxr import Sdf, Usd
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = _stage(Path(tmp))
+        weak = Sdf.Layer.CreateAnonymous("layout.usda")
+        stage.GetRootLayer().subLayerPaths.append(weak.identifier)
+        click_watch.click_snapshot(stage)
+        with Usd.EditContext(stage, weak):
+            stage.GetPrimAtPath("/World/Ball").GetAttribute("radius").Set(90.0)
+        result = click_python.click_python(stage)
+        assert result["ok"] and stage.GetPrimAtPath("/World/Ball").GetAttribute("radius").Get() == 30.0
+        assert any("does NOT show" in note and "/World/Ball.radius" in note for note in result["notes"]), result

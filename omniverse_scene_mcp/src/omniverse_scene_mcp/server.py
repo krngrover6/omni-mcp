@@ -2263,15 +2263,103 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
                                   f"{fps:g} -i frame_%04d.png -pix_fmt yuv420p run.mp4 (in that folder).")
         return result
 
+    @app.tool(name="pc_benchmark")
+    async def pc_benchmark(scenes: list[str] | None = None, fps_seconds: float = 8.0, open_timeout_s: float = 300.0,
+                           reopen_original: bool = True, dry_run: bool = True) -> dict:
+        """Composer / Isaac Sim, live: benchmark THIS computer on your own scenes, to compare the laptop with the new
+        PC. For each saved scene: seconds to open, viewport FPS (median and low, sampled over fps_seconds after a
+        warm-up), GPU memory before/after (nvidia-smi), prim count. Runs are kept in isaacsim-study/
+        pc_benchmarks.json; a scene measured on another computer before is compared at once (pc_benchmark_history
+        lists everything). Nothing is saved or changed in your files; refuses while the open scene has unsaved
+        changes. Keep the app window visible (a hidden viewport pauses and reports no FPS)."""
+        from . import gpu_budget
+        from . import pc_benchmark as bench
+
+        files = [os.path.normpath(s) for s in (scenes or []) if isinstance(s, str)]
+        if not files:
+            return _error("give scenes=[absolute .usd/.usda paths] (e.g. your Day04.usda and nova_opt.usda)",
+                          target="scene")
+        missing = [f for f in files if not os.path.isabs(f) or not os.path.isfile(f)]
+        if missing:
+            return _error(f"not found (absolute paths needed): {missing[:3]}", target="scene")
+        status = await asyncio.to_thread(_live_feature, "scene_open_status", {})
+        if not status.get("ok"):
+            return _error(status.get("error") or "No live app: open Composer or Isaac Sim first", target="scene")
+        original = status.get("open_now")
+        check = await asyncio.to_thread(_live_feature, "scene_open", {"path": files[0], "dry_run": True})
+        if check.get("refused"):
+            return _error(check.get("error"), target="scene")
+        fps_window = max(2.0, min(float(fps_seconds), 60.0))
+        plan = {"scenes": files, "fps_seconds": fps_window, "computer": bench.computer_id(
+            (gpu_budget.gpu_now() or {}).get("gpu")), "keeps_results_in": str(bench.history_path()),
+                "reopen_after": original if reopen_original and original and os.path.isfile(str(original)) else None}
+        if dry_run is not False:
+            return {"ok": True, "dry_run": True, "target": "scene", "plan": plan,
+                    "note": "Preview: dry_run=False opens each scene in turn (nothing is saved)."}
+        loop = asyncio.get_running_loop()
+        results = []
+        for path in files:
+            gpu_before = gpu_budget.gpu_now()
+            opened = await asyncio.to_thread(_live_feature, "scene_open",
+                                             {"path": path, "dry_run": False, "discard_unsaved": False})
+            if not opened.get("ok"):
+                results.append({"scene": path, "ok": False, "error": opened.get("error")})
+                break
+            deadline = loop.time() + max(10.0, float(open_timeout_s))
+            state: dict = {}
+            while loop.time() < deadline:
+                await asyncio.sleep(0.5)
+                state = (await asyncio.to_thread(_live_feature, "scene_open_status", {})).get("last_open") or {}
+                if state.get("status") in ("opened", "failed"):
+                    break
+            if state.get("status") != "opened":
+                results.append({"scene": path, "ok": False,
+                                "error": state.get("error") or f"not opened within {open_timeout_s:.0f} s"})
+                break
+            await asyncio.sleep(3.0)  # warm-up: shader compiles and texture uploads right after opening
+            samples, gpu_peak = [], None
+            end = loop.time() + fps_window
+            while loop.time() < end:
+                stats = await asyncio.to_thread(_live_feature, "scene_frame_stats", {})
+                samples.append(((stats or {}).get("viewport") or {}).get("effective_fps"))
+                now = gpu_budget.gpu_now()
+                if now and (gpu_peak is None or now["used_mb"] > gpu_peak["used_mb"]):
+                    gpu_peak = now
+                await asyncio.sleep(0.5)
+            summary = await asyncio.to_thread(router._scene.scene_summary)
+            endpoint = str(getattr(getattr(router._scene, "_bridge", None), "endpoint", ""))
+            run = {"scene": path, "app": "composer" if ":9910" in endpoint else "isaac" if ":9911" in endpoint
+                   else "live app",
+                   "open_seconds": state.get("seconds"), "prims": summary.get("prim_count"),
+                   **bench.summarize_fps(samples),
+                   "gpu": (gpu_peak or gpu_before or {}).get("gpu"),
+                   "gpu_total_mb": (gpu_peak or {}).get("total_mb"), "gpu_used_mb": (gpu_peak or {}).get("used_mb"),
+                   "gpu_rise_mb": (gpu_peak["used_mb"] - gpu_before["used_mb"]) if gpu_peak and gpu_before else None}
+            results.append({"ok": True, **bench.record_run(run)})
+        reopened = None
+        if plan["reopen_after"]:
+            reopened = await asyncio.to_thread(_live_feature, "scene_open",
+                                               {"path": plan["reopen_after"], "dry_run": False})
+        good = [r for r in results if r.get("ok")]
+        plain = "; ".join(f"{os.path.basename(r['scene'])}: opens in {r.get('open_seconds')} s, "
+                          f"{r.get('median_fps')} FPS (low {r.get('low_fps')}), GPU +{r.get('gpu_rise_mb')} MB"
+                          for r in good)
+        compared = [c["plain"] for r in good for c in r.get("compared", [])]
+        return {"ok": bool(good) and len(good) == len(files), "target": "scene", "results": results,
+                "reopened_original": bool(reopened and reopened.get("ok")),
+                "plain": plain + (" | " + " | ".join(compared) if compared else
+                                  " | Run the same scenes on the other computer to compare (pc_benchmark_history).")}
+
     @app.tool(name="portfolio_turntable")
     async def portfolio_turntable(target: str = "/World", frames: int = 36, elevation_deg: float = 20.0,
                                   margin: float = 1.2, width: int = 800, fps: float = 12.0, out_dir: str | None = None,
-                                  dry_run: bool = True) -> dict:
+                                  settle_s: float = 1.0, dry_run: bool = True) -> dict:
         """Composer / Isaac Sim, live: a turntable GIF of `target` for your CV or interviews. The ACTIVE viewport
         camera circles the target (distance from its own lens so everything fits, elevation_deg above the ground),
         one screenshot per step; then the camera goes back exactly where it was. Camera moves go into the session
         layer only: your file is never changed or saved. Output folder (new): PNG frames, turntable.gif,
-        flipbook.html. Keep the app window visible."""
+        flipbook.html. Keep the app window visible. settle_s = wait per picture so RTX finishes refining (seen live:
+        0.3 s gave a blocky first picture and a smear of the old view; 1 s is clean)."""
         from pathlib import Path as _Path
         from . import physics_video
 
@@ -2287,7 +2375,7 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
         if not first.get("ok"):
             return _error(first.get("error") or "the live app could not pose the camera", target="scene")
         plan = {"pictures": frames, "folder": str(folder), "distance_m": first.get("distance_m"),
-                "estimated_minutes": round(frames * 0.8 / 60, 1)}
+                "estimated_minutes": round(frames * (max(0.2, min(float(settle_s), 10.0)) + 0.5) / 60, 1)}
         if dry_run is not False:
             return {"ok": True, "dry_run": True, "target": "scene", "plan": plan,
                     "note": "Preview (the camera was moved once and put back). dry_run=False records it."}
@@ -2305,7 +2393,8 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
                 if not posed.get("ok"):
                     problems.append(str(posed.get("error"))[:200])
                     break
-                await asyncio.sleep(0.3)  # let the viewport redraw from the new camera
+                # RTX blends a few frames: too short a wait smears the previous view into this picture (seen live).
+                await asyncio.sleep(max(0.2, min(float(settle_s), 10.0)) * (2 if index == 0 else 1))
                 capture = await asyncio.to_thread(router._scene.capture_viewport, str(folder), width=width,
                                                   height=None)
                 if not capture.get("ok"):

@@ -513,9 +513,11 @@ def scene_open(path: str, discard_unsaved: bool = False, dry_run: bool = True, u
                 "note": "Preview only: dry_run=False opens it (big files take a while)."}
     _OPEN_STATE.clear()
     _OPEN_STATE.update(path=path, status="opening", started=time.strftime("%H:%M:%S"))
+    started = time.perf_counter()
 
     def finished(ok: bool, error: str) -> None:
-        _OPEN_STATE.update(status="opened" if ok else "failed", finished=time.strftime("%H:%M:%S"))
+        _OPEN_STATE.update(status="opened" if ok else "failed", finished=time.strftime("%H:%M:%S"),
+                           seconds=round(time.perf_counter() - started, 2))
         if not ok:
             _OPEN_STATE["error"] = str(error)[:400]
 
