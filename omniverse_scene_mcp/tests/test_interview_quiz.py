@@ -31,3 +31,10 @@ def test_answer_check_finds_covered_and_missed_points():
     weak = interview_quiz.interview_answer_check("factory-3", "I made the fences instanceable so it is faster now.")
     assert weak["ok"] and weak["missed"] and weak["verdict"] != "strong", weak
     assert not interview_quiz.interview_answer_check("factory-3", "too short")["ok"]
+
+
+def test_answer_check_knows_other_words():
+    result = interview_quiz.interview_answer_check(
+        "nova-1", "I kept the converted nova_master.usd untouched and put my material changes as overs in a sublayer "
+                  "nova_mat.usda, so a new CAD export can replace the master without losing them.")
+    assert result["score"] == "3/3", result

@@ -164,8 +164,18 @@ def _tokens(text: str) -> tuple[set[str], set[str]]:
 
     low = text.lower().replace(",", "")
     numbers = set(re.findall(r"\d+(?:\.\d+)?", low))
-    words = {w.rstrip("s") for w in re.findall(r"[a-z_][a-z_]{3,}", low) if w not in _STOP}
+    words = set()
+    for w in re.findall(r"[a-z_][a-z_]{3,}", low):
+        if w in _STOP:
+            continue
+        w = _SAME.get(w, w).rstrip("s")
+        words.add(w[:6])  # crude stem: converted / converter, instances / instanced
     return words, numbers
+
+
+# Seen live 2026-12-09: "kept nova_master untouched" missed "never edited". Same idea, other words.
+_SAME = {"untouched": "edited", "unchanged": "edited", "original": "edited", "pristine": "edited",
+         "overrides": "overs", "override": "overs", "shared": "share", "faster": "speed", "slower": "speed"}
 
 
 def interview_answer_check(id: str, answer: str) -> dict[str, Any]:  # noqa: A002 - MCP argument name
@@ -183,7 +193,7 @@ def interview_answer_check(id: str, answer: str) -> dict[str, Any]:  # noqa: A00
         words, numbers = _tokens(point)
         hit_words = len(words & said_words) / max(1, len(words))
         hit_number = bool(numbers & said_numbers)
-        (covered if hit_words >= 0.34 or (hit_number and hit_words >= 0.2) else missed).append(point)
+        (covered if hit_words >= 0.25 or (hit_number and hit_words >= 0.2) else missed).append(point)
     used_numbers = sorted(said_numbers & set().union(*(_tokens(p)[1] for p in q["points"]), _tokens(q["answer"])[1]))
     score = len(covered)
     verdict = ("strong" if score == len(q["points"]) and used_numbers else
