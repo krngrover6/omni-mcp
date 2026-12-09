@@ -152,3 +152,43 @@ def interview_answer(id: str) -> dict[str, Any]:  # noqa: A002 - MCP argument na
                     "model_answer": q["answer"],
                     "tip": "A strong answer names the problem, the number you measured, the fix and the result."}
     return {"ok": False, "error": f"unknown id {id!r}: use an id from interview_quiz"}
+
+
+_STOP = {"with", "that", "this", "from", "into", "they", "their", "there", "which", "about", "would", "could",
+         "after", "before", "where", "while", "every", "other", "than", "then", "them", "were", "your", "have",
+         "only", "also", "more", "most", "same", "does", "when", "what", "because"}
+
+
+def _tokens(text: str) -> tuple[set[str], set[str]]:
+    import re
+
+    low = text.lower().replace(",", "")
+    numbers = set(re.findall(r"\d+(?:\.\d+)?", low))
+    words = {w.rstrip("s") for w in re.findall(r"[a-z_][a-z_]{3,}", low) if w not in _STOP}
+    return words, numbers
+
+
+def interview_answer_check(id: str, answer: str) -> dict[str, Any]:  # noqa: A002 - MCP argument name
+    """Compare YOUR answer (typed or dictated) with the key points of one interview_quiz question: which points you
+    covered, which you missed, and whether you used real numbers. A word-overlap check, not a judge: read the model
+    answer after. Read-only."""
+    q = next((q for q in QUESTIONS if q["id"] == id), None)
+    if q is None:
+        return {"ok": False, "error": f"unknown id {id!r}: use an id from interview_quiz"}
+    if not isinstance(answer, str) or len(answer.split()) < 5:
+        return {"ok": False, "error": "answer must be a few sentences (say it out loud, then type it)"}
+    said_words, said_numbers = _tokens(answer)
+    covered, missed = [], []
+    for point in q["points"]:
+        words, numbers = _tokens(point)
+        hit_words = len(words & said_words) / max(1, len(words))
+        hit_number = bool(numbers & said_numbers)
+        (covered if hit_words >= 0.34 or (hit_number and hit_words >= 0.2) else missed).append(point)
+    used_numbers = sorted(said_numbers & set().union(*(_tokens(p)[1] for p in q["points"]), _tokens(q["answer"])[1]))
+    score = len(covered)
+    verdict = ("strong" if score == len(q["points"]) and used_numbers else
+               "good" if score >= len(q["points"]) - 1 else "add more")
+    return {"ok": True, "read_only": True, "id": id, "covered": covered, "missed": missed,
+            "score": f"{score}/{len(q['points'])}", "real_numbers_used": used_numbers, "verdict": verdict,
+            "tip": ("Name the numbers you measured: interviewers remember them." if not used_numbers else
+                    "Good: you backed it with real numbers.") + " Then compare with interview_answer(id)."}
