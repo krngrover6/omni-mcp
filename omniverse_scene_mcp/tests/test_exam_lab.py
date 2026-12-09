@@ -7,6 +7,15 @@ import tempfile
 
 from omniverse_scene_mcp import exam_lab, features
 
+def _require_pxr() -> None:
+    """Skip (not fail) when the USD Python bindings are missing."""
+    try:
+        import pxr  # noqa: F401
+    except ImportError:
+        import unittest
+
+        raise unittest.SkipTest("pxr not available")
+
 
 def _with_lab_dir():
     folder = tempfile.mkdtemp()
@@ -15,6 +24,7 @@ def _with_lab_dir():
 
 
 def test_every_lab_fails_first_then_passes_with_its_python():
+    _require_pxr()
     _with_lab_dir()
     try:
         for name, data in exam_lab.LABS.items():
@@ -35,6 +45,7 @@ def test_every_lab_fails_first_then_passes_with_its_python():
 
 
 def test_existing_lab_file_is_kept_unless_overwrite_and_backed_up():
+    _require_pxr()
     folder = _with_lab_dir()
     try:
         exam_lab.exam_lab("make_instances", dry_run=False)
@@ -50,6 +61,7 @@ def test_existing_lab_file_is_kept_unless_overwrite_and_backed_up():
 
 
 def test_recolor_that_breaks_instancing_is_not_a_pass():
+    _require_pxr()
     _with_lab_dir()
     try:
         exam_lab.exam_lab("instance_recolor", dry_run=False)

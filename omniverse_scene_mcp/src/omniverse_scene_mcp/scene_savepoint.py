@@ -1,14 +1,17 @@
-"""scene_checkpoint / scene_checkpoint_list / scene_checkpoint_restore: a named "save point" before a risky step.
+"""scene_savepoint / scene_savepoint_list / scene_savepoint_restore: a named "save point" before a risky step.
 
 Learned live (2026-11-29): Ctrl+Z did not undo Composer's Scene Optimizer, and Asset Validator "Fix Selected" wrote
-into a payloaded file. "Reopen without saving" only helps when everything was saved first. A checkpoint copies the
-CURRENT text of the open stage's layers (saved or not) into scene_checkpoints/<scene>/<time>_<name>/ in the workspace
+into a payloaded file. "Reopen without saving" only helps when everything was saved first. A savepoint copies the
+CURRENT text of the open stage's layers (saved or not) into scene_savepoints/<scene>/<time>_<name>/ in the workspace
 (nothing in the scene changes). Restore puts that text back into the open layers in memory (preview first, then
 dry_run=False): the app shows them as unsaved, so you look, then save or not. Layers that changed but were not in the
-checkpoint are listed, never touched.
+savepoint are listed, never touched.
 
 scope='stack' (default) = root layer + its sublayers. scope='used' = every file the stage uses (referenced and
 payloaded assets too), skipping files over MAX_FILE_MB on disk: use it before Validator fixes / Scene Optimizer.
+
+The older scene_checkpoint tool copies the SAVED files on disk; a savepoint also keeps unsaved changes and restores
+them in memory.
 """
 from __future__ import annotations
 
@@ -21,17 +24,17 @@ import time
 from pathlib import Path
 from typing import Any
 
-CHECKPOINT_ENV = "OMNIVERSE_CHECKPOINT_DIR"
+SAVEPOINT_ENV = "OMNIVERSE_SAVEPOINT_DIR"
 MAX_FILE_MB = 50.0
 MAX_TEXT_CHARS = 150_000_000
 KEEP_HINT = 20
 
 
 def _base() -> Path:
-    configured = os.environ.get(CHECKPOINT_ENV, "").strip()
+    configured = os.environ.get(SAVEPOINT_ENV, "").strip()
     if configured:
         return Path(configured)
-    return Path(__file__).resolve().parents[3] / "scene_checkpoints"
+    return Path(__file__).resolve().parents[3] / "scene_savepoints"
 
 
 def _scene_dir(stage: Any) -> Path:
@@ -68,13 +71,13 @@ def _too_big(layer: Any) -> bool:
         return False
 
 
-def scene_checkpoint(stage: Any, name: Any = "", scope: Any = "stack") -> dict[str, Any]:
+def scene_savepoint(stage: Any, name: Any = "", scope: Any = "stack") -> dict[str, Any]:
     """Save point before a risky step (Scene Optimizer, Validator 'Fix', big edits): copies the current text of the
-    open scene's layers, saved or not, into scene_checkpoints/ in the workspace. Nothing in the scene changes.
+    open scene's layers, saved or not, into scene_savepoints/ in the workspace. Nothing in the scene changes.
     scope='stack' = root + sublayers; 'used' = also referenced/payloaded files (under 50 MB each, or unsaved).
-    Go back with scene_checkpoint_restore."""
+    Go back with scene_savepoint_restore."""
     scope = "used" if scope == "used" else "stack"
-    label = re.sub(r"[^A-Za-z0-9_-]+", "_", str(name or "").strip())[:40] or "checkpoint"
+    label = re.sub(r"[^A-Za-z0-9_-]+", "_", str(name or "").strip())[:40] or "savepoint"
     folder = _scene_dir(stage) / f"{time.strftime('%Y%m%d_%H%M%S')}_{label}"
     suffix = 1
     while folder.exists():
@@ -94,18 +97,18 @@ def scene_checkpoint(stage: Any, name: Any = "", scope: Any = "stack") -> dict[s
         file_name = f"{index:02d}_{re.sub(r'[^A-Za-z0-9_.-]+', '_', Path(display).stem)[:40]}.usda"
         (folder / file_name).write_text(text, encoding="utf-8", newline="\n")
         saved.append({"identifier": layer.identifier, "file": file_name, "display": display,
-                      "role": _role(stage, layer), "unsaved_at_checkpoint": bool(layer.dirty), "chars": len(text)})
+                      "role": _role(stage, layer), "unsaved_at_savepoint": bool(layer.dirty), "chars": len(text)})
     manifest = {"root": stage.GetRootLayer().identifier, "name": label, "scope": scope,
                 "created": time.strftime("%Y-%m-%d %H:%M:%S"), "layers": saved, "skipped": skipped}
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     count = len([p for p in _scene_dir(stage).iterdir() if p.is_dir()])
-    return {"ok": True, "scene_changed": False, "checkpoint": folder.name, "folder": str(folder),
-            "layers": [{"file": s["display"], "role": s["role"], "unsaved": s["unsaved_at_checkpoint"]} for s in saved],
+    return {"ok": True, "scene_changed": False, "savepoint": folder.name, "folder": str(folder),
+            "layers": [{"file": s["display"], "role": s["role"], "unsaved": s["unsaved_at_savepoint"]} for s in saved],
             "skipped": skipped,
-            "note": (f"{count} checkpoints for this scene; old ones are never deleted automatically."
+            "note": (f"{count} savepoints for this scene; old ones are never deleted automatically."
                      if count > KEEP_HINT else ""),
-            "plain": f"Checkpoint '{folder.name}' holds {len(saved)} layer(s). Do the risky step; if it goes wrong, "
-                     "call scene_checkpoint_restore (preview first)."}
+            "plain": f"Savepoint '{folder.name}' holds {len(saved)} layer(s). Do the risky step; if it goes wrong, "
+                     "call scene_savepoint_restore (preview first)."}
 
 
 def _manifests(stage: Any) -> list[tuple[Path, dict[str, Any]]]:
@@ -122,13 +125,13 @@ def _manifests(stage: Any) -> list[tuple[Path, dict[str, Any]]]:
     return out
 
 
-def scene_checkpoint_list(stage: Any) -> dict[str, Any]:
-    """Checkpoints of the open scene, newest first: name, time, scope, layers. Read-only."""
-    rows = [{"checkpoint": path.name, "created": m.get("created"), "scope": m.get("scope"),
+def scene_savepoint_list(stage: Any) -> dict[str, Any]:
+    """Savepoints of the open scene, newest first: name, time, scope, layers. Read-only."""
+    rows = [{"savepoint": path.name, "created": m.get("created"), "scope": m.get("scope"),
              "layers": [l["display"] for l in m.get("layers", [])]} for path, m in _manifests(stage)]
-    return {"ok": True, "read_only": True, "scene": stage.GetRootLayer().GetDisplayName(), "checkpoints": rows,
-            "plain": f"{len(rows)} checkpoint(s) for this scene." if rows else
-                     "No checkpoint for this scene yet: scene_checkpoint(name='before optimizer')."}
+    return {"ok": True, "read_only": True, "scene": stage.GetRootLayer().GetDisplayName(), "savepoints": rows,
+            "plain": f"{len(rows)} savepoint(s) for this scene." if rows else
+                     "No savepoint for this scene yet: scene_savepoint(name='before optimizer')."}
 
 
 def _diff_counts(old: str, new: str) -> tuple[int, int]:
@@ -141,21 +144,21 @@ def _diff_counts(old: str, new: str) -> tuple[int, int]:
     return added, removed
 
 
-def scene_checkpoint_restore(stage: Any, checkpoint: Any = None, dry_run: Any = True) -> dict[str, Any]:
-    """Put a checkpoint back into the OPEN layers (default: the newest one): preview lists each layer that would
-    change (+lines/-lines) and layers that changed but were not saved in the checkpoint (left alone);
+def scene_savepoint_restore(stage: Any, savepoint: Any = None, dry_run: Any = True) -> dict[str, Any]:
+    """Put a savepoint back into the OPEN layers (default: the newest one): preview lists each layer that would
+    change (+lines/-lines) and layers that changed but were not saved in the savepoint (left alone);
     dry_run=False applies it in memory (the app shows the files as unsaved; save only after looking). Not one
-    Ctrl+Z: to undo a restore, restore another checkpoint."""
+    Ctrl+Z: to undo a restore, restore another savepoint."""
     from pxr import Sdf
 
     found = _manifests(stage)
-    if isinstance(checkpoint, str) and checkpoint.strip():
-        found = [(p, m) for p, m in found if p.name == checkpoint.strip() or m.get("name") == checkpoint.strip()]
+    if isinstance(savepoint, str) and savepoint.strip():
+        found = [(p, m) for p, m in found if p.name == savepoint.strip() or m.get("name") == savepoint.strip()]
     if not found:
-        return {"ok": False, "error": "No matching checkpoint for this scene (scene_checkpoint_list shows them)."}
+        return {"ok": False, "error": "No matching savepoint for this scene (scene_savepoint_list shows them)."}
     folder, manifest = found[0]
     if manifest.get("root") != stage.GetRootLayer().identifier:
-        return {"ok": False, "error": "That checkpoint belongs to another scene file."}
+        return {"ok": False, "error": "That savepoint belongs to another scene file."}
     open_layers = {layer.identifier: layer for layer in stage.GetUsedLayers(includeClipLayers=False)}
     plan, missing = [], []
     for entry in manifest.get("layers", []):
@@ -174,11 +177,11 @@ def scene_checkpoint_restore(stage: Any, checkpoint: Any = None, dry_run: Any = 
     outside = [l.GetDisplayName() for i, l in open_layers.items()
                if i not in covered and l.dirty and not l.anonymous]
     rows = [p["row"] for p in plan]
-    base = {"ok": True, "checkpoint": folder.name, "created": manifest.get("created"), "changes": rows,
-            "not_open_now": missing, "changed_but_not_in_checkpoint": outside}
+    base = {"ok": True, "savepoint": folder.name, "created": manifest.get("created"), "changes": rows,
+            "not_open_now": missing, "changed_but_not_in_savepoint": outside}
     if not plan:
         return base | {"dry_run": dry_run is not False, "written": False,
-                       "plain": "The open layers already match this checkpoint: nothing to restore."}
+                       "plain": "The open layers already match this savepoint: nothing to restore."}
     if dry_run is not False:
         return base | {"dry_run": True, "written": False,
                        "plain": f"Would put back {len(plan)} layer(s): " + ", ".join(
@@ -189,5 +192,5 @@ def scene_checkpoint_restore(stage: Any, checkpoint: Any = None, dry_run: Any = 
             item["layer"].ImportFromString(item["text"])
     return base | {"dry_run": False, "written": True, "saved_to_disk": False,
                    "plain": f"Restored {len(plan)} layer(s) in memory. Look at the scene; save (Ctrl+S) only if it "
-                            "is right." + (f" Not touched (changed outside the checkpoint): {', '.join(outside)}."
+                            "is right." + (f" Not touched (changed outside the savepoint): {', '.join(outside)}."
                                            if outside else "")}

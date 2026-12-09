@@ -36,7 +36,7 @@ pc_migration_check, save_preflight (live), drift axis fix + CoM suggestion (live
 
 | # | Tool | Why |
 |---|------|-----|
-| 20 | `scene_checkpoint` (+ `_list`, `_restore`) | DONE 2026-12-09: Scene Optimizer could not be undone; save point of the layer texts, restore in memory (preview first) |
+| 20 | `scene_savepoint` (+ `_list`, `_restore`; scene_checkpoint already existed = saved files) | DONE 2026-12-09: Scene Optimizer could not be undone; save point of the layer texts, restore in memory (preview first) |
 | 21 | `click_python` | DONE 2026-12-09: the USD Python for what the clicks did since click_snapshot (replay test = same scene) |
 | 22 | `auto_flashcards` | wrong quiz / say-back answers become flashcards by themselves |
 | 23 | `homework_check(session=7, part=2)` | conveyor homework (5 objects, stop 5 s at a point) |

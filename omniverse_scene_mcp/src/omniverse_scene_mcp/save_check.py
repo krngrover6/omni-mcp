@@ -130,7 +130,7 @@ def risky_step_check(stage: Any, step: str = "scene optimizer") -> dict[str, Any
         first = "The scene was never saved: save it to a file first, or there is no way back."
     elif unsaved:
         first = (f"Save first ({', '.join(unsaved[:5])} have unsaved changes), or make a checkpoint "
-                 "(scene_checkpoint): the way back only restores what is on disk.")
+                 "(scene_savepoint keeps unsaved changes too): reopening only restores what is on disk.")
     else:
         first = "Everything is saved: you can go ahead."
     way_back = (f"If the result is wrong: File > Open {root.GetDisplayName()} again and answer 'Don't Save' (or close "

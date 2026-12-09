@@ -1,5 +1,5 @@
-"""click_python replays clicks as Python (the replay gives the same composed scene); scene_checkpoint saves and
-restores layers (preview first, never touches layers outside the checkpoint)."""
+"""click_python replays clicks as Python (the replay gives the same composed scene); scene_savepoint saves and
+restores layers (preview first, never touches layers outside the savepoint)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,16 @@ import os
 import tempfile
 from pathlib import Path
 
-from omniverse_scene_mcp import click_python, click_watch, features, scene_checkpoint
+from omniverse_scene_mcp import click_python, click_watch, features, scene_savepoint
+
+def _require_pxr() -> None:
+    """Skip (not fail) when the USD Python bindings are missing."""
+    try:
+        import pxr  # noqa: F401
+    except ImportError:
+        import unittest
+
+        raise unittest.SkipTest("pxr not available")
 
 
 def _stage(folder: Path):
@@ -69,6 +78,7 @@ def _composed(stage):
 
 
 def test_click_python_replay_gives_the_same_scene():
+    _require_pxr()
     from pxr import Sdf, Usd
 
     folder = Path(tempfile.mkdtemp())
@@ -98,6 +108,7 @@ def test_click_python_replay_gives_the_same_scene():
 
 
 def test_click_python_edits_on_an_existing_op_only_set_values_and_sublayer_gets_edit_context():
+    _require_pxr()
     from pxr import Gf, Sdf, Usd, UsdGeom
 
     folder = Path(tempfile.mkdtemp())
@@ -116,6 +127,7 @@ def test_click_python_edits_on_an_existing_op_only_set_values_and_sublayer_gets_
 
 
 def test_click_python_without_snapshot_or_changes():
+    _require_pxr()
     folder = Path(tempfile.mkdtemp())
     stage = _stage(folder)
     click_watch._SNAPSHOTS.pop(click_watch._key(stage), None)
@@ -124,42 +136,43 @@ def test_click_python_without_snapshot_or_changes():
     assert click_python.click_python(stage)["changes"] == []
 
 
-def test_checkpoint_restore_previews_then_puts_layers_back():
+def test_savepoint_restore_previews_then_puts_layers_back():
+    _require_pxr()
     from pxr import Sdf
 
     folder = Path(tempfile.mkdtemp())
-    os.environ[scene_checkpoint.CHECKPOINT_ENV] = str(folder / "checkpoints")
+    os.environ[scene_savepoint.SAVEPOINT_ENV] = str(folder / "savepoints")
     try:
         stage = _stage(folder)
         before = stage.GetRootLayer().ExportToString()
-        made = scene_checkpoint.scene_checkpoint(stage, name="before optimizer")
+        made = scene_savepoint.scene_savepoint(stage, name="before optimizer")
         assert made["ok"] and not made["scene_changed"] and made["layers"][0]["role"] == "scene file"
-        assert "before_optimizer" in made["checkpoint"]
+        assert "before_optimizer" in made["savepoint"]
         stage.RemovePrim("/World/Ball")
         stage.DefinePrim("/World/Merged", "Mesh")
         asset = Sdf.Layer.FindOrOpen(str(folder / "asset.usda"))
         stage.DefinePrim("/World/Crate").GetReferences().AddReference(str(folder / "asset.usda"))
         asset.GetPrimAtPath("/Box/Geo").GetAttributeAtPath("/Box/Geo.size").default = 99.0
-        listing = scene_checkpoint.scene_checkpoint_list(stage)
-        assert len(listing["checkpoints"]) == 1
-        preview = scene_checkpoint.scene_checkpoint_restore(stage)
+        listing = scene_savepoint.scene_savepoint_list(stage)
+        assert len(listing["savepoints"]) == 1
+        preview = scene_savepoint.scene_savepoint_restore(stage)
         assert preview["dry_run"] and not preview["written"] and preview["changes"][0]["file"] == "scene.usda"
         assert stage.GetPrimAtPath("/World/Merged").IsValid()
-        assert "asset.usda" in preview["changed_but_not_in_checkpoint"]
-        done = scene_checkpoint.scene_checkpoint_restore(stage, checkpoint="before_optimizer", dry_run=False)
+        assert "asset.usda" in preview["changed_but_not_in_savepoint"]
+        done = scene_savepoint.scene_savepoint_restore(stage, savepoint="before_optimizer", dry_run=False)
         assert done["written"] and not done["saved_to_disk"]
         assert stage.GetRootLayer().ExportToString() == before
         assert stage.GetPrimAtPath("/World/Ball").IsValid() and not stage.GetPrimAtPath("/World/Merged").IsValid()
-        assert asset.GetAttributeAtPath("/Box/Geo.size").default == 99.0  # outside the checkpoint: untouched
-        again = scene_checkpoint.scene_checkpoint_restore(stage)
+        assert asset.GetAttributeAtPath("/Box/Geo.size").default == 99.0  # outside the savepoint: untouched
+        again = scene_savepoint.scene_savepoint_restore(stage)
         assert not again["written"] and "already match" in again["plain"]
         stage.DefinePrim("/World/Crate").GetReferences().AddReference(str(folder / "asset.usda"))
-        used = scene_checkpoint.scene_checkpoint(stage, name="all", scope="used")
+        used = scene_savepoint.scene_savepoint(stage, name="all", scope="used")
         assert {row["role"] for row in used["layers"]} == {"scene file", "asset (reference/payload)"}
     finally:
-        os.environ.pop(scene_checkpoint.CHECKPOINT_ENV, None)
+        os.environ.pop(scene_savepoint.SAVEPOINT_ENV, None)
 
 
 def test_registered():
-    assert features.FEATURES["scene_checkpoint_restore"].mutates
-    assert not features.FEATURES["scene_checkpoint"].mutates and not features.FEATURES["click_python"].mutates
+    assert features.FEATURES["scene_savepoint_restore"].mutates
+    assert not features.FEATURES["scene_savepoint"].mutates and not features.FEATURES["click_python"].mutates
