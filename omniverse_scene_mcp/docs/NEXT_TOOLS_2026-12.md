@@ -21,10 +21,10 @@ Ordered by value. Each one comes from something seen live or from a real gap.
 |---|------|----------------|
 | 11 | `camera_path_from_points` -> DONE 2026-12-09 as `camera_walk` (live) | Hospital tour by hand took hours: give room points, get a smooth walking camera (Rotate ops, not Orient, keys in time codes) |
 | 12 | `viewport_compare` -> DONE 2026-12-09 as `before_after_start/finish` | Before/after screenshot of an edit side by side with a "what changed" box (materials, lights, units) |
-| 13 | `extension_scaffold(description)` | Kit extensions (Mercedes advice): a working extension folder from one sentence, then extension_check |
+| 13 | `extension_scaffold(description)` -> DONE 2026-12-09 (5 kinds + extension_try + extension_explain + window_text, live) | Kit extensions (Mercedes advice): a working extension folder from one sentence, then extension_check |
 | 14 | `configurator_from_unity` -> DONE 2026-12-09 as `unity_configurator_read` (+ configurator_build, live) | M4 VR configurator: read the Unity project's paint/wheel lists and build USD variantSets (paint, wheels, doors) |
 | 15 | `rain_on_car` helper | Physics project: particle rain + collider on the car body, preview first |
-| 16 | `streaming_ready_check` | Web streaming on Brev: kit-app-template streaming app, ports, web-viewer-sample config |
+| 16 | `streaming_ready_check` -> DONE 2026-12-09 (found the 3 broken livestream links) | Web streaming on Brev: kit-app-template streaming app, ports, web-viewer-sample config |
 | 17 | `isaac_lab_*` (on the PC) | Robot-arm video Part B: setup check, ArticulationCfg from the USD, train plan for 16 GB, training-log reader |
 | 18 | `interview_quiz` -> DONE 2026-12-09 (+ `interview_answer`) | BMW/Mercedes interviews: questions made from the user's OWN projects (Nova, factory, Toyota) |
 | 19 | `vred_roundtrip_diff` | Composer <-> VRED: what survives a USD round trip (materials, variants, units, names) |
