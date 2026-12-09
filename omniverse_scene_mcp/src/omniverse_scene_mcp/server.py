@@ -2265,6 +2265,25 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
 
     _BEFORE_AFTER: dict = {}
 
+    async def _open_scene_wait(path: str, timeout_s: float = 300.0) -> dict:
+        """Open a saved file in the live app (refuses over real unsaved changes) and wait until it is open:
+        scene_open_status's last_open, or {'error': ...}."""
+        loop = asyncio.get_running_loop()
+        opened = await asyncio.to_thread(_live_feature, "scene_open",
+                                         {"path": path, "dry_run": False, "discard_unsaved": False})
+        if not opened.get("ok"):
+            return {"error": opened.get("error")}
+        deadline = loop.time() + max(10.0, float(timeout_s))
+        state: dict = {}
+        while loop.time() < deadline:
+            await asyncio.sleep(0.5)
+            state = (await asyncio.to_thread(_live_feature, "scene_open_status", {})).get("last_open") or {}
+            if state.get("status") in ("opened", "failed"):
+                break
+        if state.get("status") != "opened":
+            return {"error": state.get("error") or f"not opened within {timeout_s:.0f} s"}
+        return state
+
     async def _capture_png(folder: Any, name: str, width: int, settle_s: float = 1.0) -> tuple[str | None, str]:
         """One viewport picture saved as folder/name (waits for the file); (path, problem)."""
         await asyncio.sleep(max(0.2, min(float(settle_s), 10.0)))
@@ -2342,16 +2361,14 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
 
     @app.tool(name="pc_benchmark")
     async def pc_benchmark(scenes: list[str] | None = None, fps_seconds: float = 8.0, open_timeout_s: float = 300.0,
-                           reopen_original: bool = True, uncapped: bool = False, dry_run: bool = True) -> dict:
-        """Composer / Isaac Sim, live: benchmark THIS computer on your own scenes, to compare the laptop with the new
-        PC. For each saved scene: seconds to open, viewport FPS (median and low, sampled over fps_seconds after a
-        warm-up), GPU memory before/after (nvidia-smi), prim count. Runs are kept in isaacsim-study/
-        pc_benchmarks.json; a scene measured on another computer before is compared at once (pc_benchmark_history
-        lists everything). Nothing is saved or changed in your files; refuses while the open scene has unsaved
-        changes. Keep the app window visible (a hidden viewport pauses and reports no FPS). Composer caps the app at
-        30 Hz: FPS at the cap is marked 'capped' (the GPU could do more); uncapped=True lifts the cap only while
-        measuring and puts it back (runtime setting, never saved). Scenes that load assets over the internet are
-        flagged: their open time depends on the network (seen: 229 s offline)."""
+                           reopen_original: bool = True, uncapped: bool = False, runs: int = 2,
+                           dry_run: bool = True) -> dict:
+        """Composer / Isaac Sim, live: benchmark THIS computer on your saved scenes (laptop vs new PC): seconds to
+        open, viewport FPS (median/low), GPU memory rise (nvidia-smi), prims. Kept in isaacsim-study/
+        pc_benchmarks.json and compared with other computers (pc_benchmark_history). Changes no file; refuses over
+        unsaved changes; keep the app visible. FPS at Composer's 30 Hz cap is marked 'capped'; uncapped=True lifts
+        the caps while measuring and restores them. Online assets are flagged (open time = network). runs=2 opens
+        each scene twice: the first open is cold (seen: 229 s, then 0.54 s), the last one counts."""
         from . import gpu_budget
         from . import pc_benchmark as bench
 
@@ -2382,7 +2399,8 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
         if uncapped and cap.get("ok"):
             await asyncio.to_thread(_live_feature, "frame_cap", {"enabled": False, "dry_run": False})
         try:
-            await _bench_scenes(files, results, loop, fps_window, open_timeout_s, cap, bool(uncapped))
+            await _bench_scenes(files, results, loop, fps_window, open_timeout_s, cap, bool(uncapped),
+                                1 if isinstance(runs, bool) or not isinstance(runs, int) else runs)
         finally:
             if uncapped and cap.get("ok"):
                 await asyncio.to_thread(_live_feature, "frame_cap", {"restore": True, "dry_run": False})
@@ -2409,27 +2427,21 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
                                   " | Run the same scenes on the other computer to compare (pc_benchmark_history).")}
 
     async def _bench_scenes(files: list, results: list, loop: Any, fps_window: float, open_timeout_s: float,
-                            cap: dict, uncapped: bool) -> None:
+                            cap: dict, uncapped: bool, runs: int = 1) -> None:
         from . import gpu_budget
         from . import pc_benchmark as bench
 
         for path in files:
             gpu_before = gpu_budget.gpu_now()
-            opened = await asyncio.to_thread(_live_feature, "scene_open",
-                                             {"path": path, "dry_run": False, "discard_unsaved": False})
-            if not opened.get("ok"):
-                results.append({"scene": path, "ok": False, "error": opened.get("error")})
-                break
-            deadline = loop.time() + max(10.0, float(open_timeout_s))
+            opens: list = []
             state: dict = {}
-            while loop.time() < deadline:
-                await asyncio.sleep(0.5)
-                state = (await asyncio.to_thread(_live_feature, "scene_open_status", {})).get("last_open") or {}
-                if state.get("status") in ("opened", "failed"):
+            for _ in range(max(1, min(int(runs), 3))):
+                state = await _open_scene_wait(path, open_timeout_s)
+                if state.get("error"):
                     break
-            if state.get("status") != "opened":
-                results.append({"scene": path, "ok": False,
-                                "error": state.get("error") or f"not opened within {open_timeout_s:.0f} s"})
+                opens.append(state.get("seconds"))
+            if state.get("error"):
+                results.append({"scene": path, "ok": False, "error": state["error"]})
                 break
             await asyncio.sleep(3.0)  # warm-up: shader compiles and texture uploads right after opening
             samples, gpu_peak = [], None
@@ -2445,7 +2457,7 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
             endpoint = str(getattr(getattr(router._scene, "_bridge", None), "endpoint", ""))
             run = {"scene": path, "app": "composer" if ":9910" in endpoint else "isaac" if ":9911" in endpoint
                    else "live app",
-                   "open_seconds": state.get("seconds"), "prims": summary.get("prim_count"),
+                   "open_seconds": opens[-1], "open_seconds_each": opens, "prims": summary.get("prim_count"),
                    **bench.summarize_fps(samples),
                    "gpu": (gpu_peak or gpu_before or {}).get("gpu"),
                    "gpu_total_mb": (gpu_peak or {}).get("total_mb"), "gpu_used_mb": (gpu_peak or {}).get("used_mb"),
@@ -2458,11 +2470,54 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
     @app.tool(name="portfolio_turntable")
     async def portfolio_turntable(target: str = "/World", frames: int = 36, elevation_deg: float = 20.0,
                                   margin: float = 1.2, width: int = 800, fps: float = 12.0, out_dir: str | None = None,
-                                  settle_s: float = 1.0, dry_run: bool = True) -> dict:
+                                  settle_s: float = 1.0, open_file: str | None = None,
+                                  dry_run: bool = True) -> dict:
         """Composer / Isaac Sim, live: a turntable GIF of `target` for your CV or interviews. The ACTIVE viewport
         camera circles the target (distance from its own lens so everything fits, elevation_deg above the ground),
         one screenshot per step; then the camera goes back exactly where it was. Camera moves go into the session
-        layer only: your file is never changed or saved. Output folder (new): PNG frames, turntable.gif,
+        layer only: your file is never changed or saved. open_file = a saved scene to open first (refused over
+        unsaved changes); the scene you had open is opened again afterwards. Output folder (new): PNG frames,
+        turntable.gif, flipbook.html. Keep the app window visible. settle_s = wait per picture so RTX finishes
+        refining (seen live: 0.3 s gave a blocky first picture and a smear of the old view; 1 s is clean)."""
+        args = dict(target=target, frames=frames, elevation_deg=elevation_deg, margin=margin, width=width, fps=fps,
+                    out_dir=out_dir, settle_s=settle_s)
+        if not open_file:
+            return await _turntable_core(**args, dry_run=dry_run)
+        path = os.path.normpath(open_file)
+        if not os.path.isabs(path) or not os.path.isfile(path):
+            return _error(f"open_file not found (absolute path needed): {open_file}", target="scene")
+        status = await asyncio.to_thread(_live_feature, "scene_open_status", {})
+        if not status.get("ok"):
+            return _error(status.get("error") or "No live app: open Composer or Isaac Sim first", target="scene")
+        original = status.get("open_now")
+        check = await asyncio.to_thread(_live_feature, "scene_open", {"path": path, "dry_run": True})
+        if check.get("refused") or not check.get("ok"):
+            return _error(check.get("error") or "the app refused to open it", target="scene")
+        same = bool(original) and os.path.normcase(os.path.normpath(str(original))) == os.path.normcase(path)
+        reopen = original if original and os.path.isfile(str(original)) and not same else None
+        if dry_run is not False:
+            return {"ok": True, "dry_run": True, "target": "scene",
+                    "plan": {"open": path, "then_reopen": reopen, "pictures": frames, "target_prim": target},
+                    "note": "Preview: dry_run=False opens the file, records, and opens your scene again."}
+        state = await _open_scene_wait(path)
+        if state.get("error"):
+            return _error(f"could not open {path}: {state['error']}", target="scene")
+        try:
+            result = await _turntable_core(**args, dry_run=False)
+        finally:
+            back = await _open_scene_wait(reopen) if reopen else {}
+        result["opened"] = path
+        result["reopened"] = reopen if reopen and not back.get("error") else None
+        return result
+
+    async def _turntable_core(target: str = "/World", frames: int = 36, elevation_deg: float = 20.0,
+                              margin: float = 1.2, width: int = 800, fps: float = 12.0, out_dir: str | None = None,
+                              settle_s: float = 1.0, dry_run: bool = True) -> dict:
+        """Composer / Isaac Sim, live: a turntable GIF of `target` for your CV or interviews. The ACTIVE viewport
+        camera circles the target (distance from its own lens so everything fits, elevation_deg above the ground),
+        one screenshot per step; then the camera goes back exactly where it was. Camera moves go into the session
+        layer only: your file is never changed or saved. open_file = a saved scene to open first (refused over
+        unsaved changes); the scene you had open is opened again afterwards. Output folder (new): PNG frames, turntable.gif,
         flipbook.html. Keep the app window visible. settle_s = wait per picture so RTX finishes refining (seen live:
         0.3 s gave a blocky first picture and a smear of the old view; 1 s is clean)."""
         from pathlib import Path as _Path

@@ -12,7 +12,7 @@ Ordered by value. Each one comes from something seen live or from a real gap.
 | 6 | Exam labs for the empty domains (`exam_lab(objective)`) | exam_readiness: Content Aggregation 0/5, Debugging 1/5. Builds a tiny practice scene + checker: PointInstancer extra prototype (2.1), invisibleIds (2.3), recolour through an instance (2.2/2.5), "why is my value ignored" (6.2), surprising renders: extent/purpose/orientation/units (6.4) | Composer for live; files offline |
 | 7 | `sdg_pilot_run` live check | Built 2026-12-04, never run live | Isaac (warehouse scene) |
 | 8 | `drive_test(script)` | Run the user's own wasd_car.py keys as a scripted W/A/D sequence and measure the path (turn radius, drift) | Isaac |
-| 9 | `scene_save` uses save_preflight | Before every MCP save: show the one-line-per-change list (today: exactly 1 line) and refuse when a referenced asset would be rewritten | Any |
+| 9 | `scene_save` uses save_preflight (DONE 2026-12-09: what_gets_written) | Before every MCP save: show the one-line-per-change list (today: exactly 1 line) and refuse when a referenced asset would be rewritten | Any |
 | 10 | VRED bridge notes (`vred_usd_check`) | BMW boss: Composer + VRED. Check a USD for what VRED's USD import keeps (materials, variants, units) | No (docs first) |
 
 ## More ideas (asked 2026-12-08), tied to the user's goals
@@ -20,7 +20,7 @@ Ordered by value. Each one comes from something seen live or from a real gap.
 | # | Tool | Goal it serves |
 |---|------|----------------|
 | 11 | `camera_path_from_points` | Hospital tour by hand took hours: give room points, get a smooth walking camera (Rotate ops, not Orient, keys in time codes) |
-| 12 | `viewport_compare` | Before/after screenshot of an edit side by side with a "what changed" box (materials, lights, units) |
+| 12 | `viewport_compare` -> DONE 2026-12-09 as `before_after_start/finish` | Before/after screenshot of an edit side by side with a "what changed" box (materials, lights, units) |
 | 13 | `extension_scaffold(description)` | Kit extensions (Mercedes advice): a working extension folder from one sentence, then extension_check |
 | 14 | `configurator_from_unity` | M4 VR configurator: read the Unity project's paint/wheel lists and build USD variantSets (paint, wheels, doors) |
 | 15 | `rain_on_car` helper | Physics project: particle rain + collider on the car body, preview first |
@@ -38,12 +38,20 @@ pc_migration_check, save_preflight (live), drift axis fix + CoM suggestion (live
 |---|------|-----|
 | 20 | `scene_savepoint` (+ `_list`, `_restore`; scene_checkpoint already existed = saved files) | DONE 2026-12-09: Scene Optimizer could not be undone; save point of the layer texts, restore in memory (preview first) |
 | 21 | `click_python` | DONE 2026-12-09: the USD Python for what the clicks did since click_snapshot (replay test = same scene) |
-| 22 | `auto_flashcards` | wrong quiz / say-back answers become flashcards by themselves |
+| 22 | `auto_flashcards` (DONE 2026-12-09: wrong quiz answers -> cards, cards_from_mistakes) | wrong quiz / say-back answers become flashcards by themselves |
 | 23 | `homework_check(session=7, part=2)` | conveyor homework (5 objects, stop 5 s at a point) |
-| 24 | `portfolio_capture` | turntable GIF/video of the user's own projects for CV / interviews |
-| 25 | `pc_benchmark` | load time, FPS RTX vs path traced, GPU use: laptop vs new PC |
-| 26 | `variant_speed_test` | time each variant switch (values fast, references slow) |
+| 24 | `portfolio_turntable` (DONE 2026-12-09, live) | turntable GIF/video of the user's own projects for CV / interviews |
+| 25 | `pc_benchmark` (DONE 2026-12-09, live: + frame_cap, online_assets, pc_benchmark_history) | load time, FPS RTX vs path traced, GPU use: laptop vs new PC |
+| 26 | `variant_speed_test` (DONE 2026-12-09) | time each variant switch (values fast, references slow) |
 | 27 | `scene_story` | a whole unknown scene explained in plain words (first BMW day) |
 
 #6 DONE 2026-12-09: `exam_lab` / `exam_lab_check`, 10 labs (2.1-2.5, 6.2 x3, 6.4 x2), each fails first and passes
 with its own Python solution (tests).
+
+## Added 2026-12-09 afternoon (from live runs)
+
+- `bridge_code_check` / `router_code_check`: stale-code detector (a reload once left Composer on old code); run by
+  bridge_reload automatically.
+- scene_safe_edit: attribute before -> after line; checkpoint kept when only the app's own view is unsaved.
+- Next ideas: turntable straight from a saved file (opens, records, reopens); `online_assets_check` for any scene
+  (asset_collect them before a demo with no internet); homework 7 part 2 checker once the user has a script.
