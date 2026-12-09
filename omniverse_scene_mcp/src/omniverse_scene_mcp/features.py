@@ -92,6 +92,8 @@ _add("extension_starter", "extension_create", "local", "Projects", "extension_cr
 _add("extension_scaffold", "extension_scaffold", "local", "Projects", "extension_scaffold")
 _add("extension_scaffold", "extension_try", "kit", "Projects", "extension_try")
 _add("extension_scaffold", "window_text", "kit", "Live insight")
+_add("extension_explain", "extension_explain:explain_extension", "local", "Projects")
+_add("streaming_check", "streaming_ready_check", "local", "Projects")
 _add("rubric", "rubric_template", "local", "Learning Python & homework")
 _add("rubric", "rubric_check:check_rubric", "stage", "Learning Python & homework")
 _add("semantic_labels", "semantic_audit", "stage", "Live insight")
