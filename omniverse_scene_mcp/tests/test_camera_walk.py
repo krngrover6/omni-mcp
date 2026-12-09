@@ -87,3 +87,10 @@ def test_points_can_be_prims():
     assert result["plan"]["points_from_prims"] == {"/World/Door": [0.0, 5.0, 0.0], "/World/Box": [4.0, 5.0, 0.0]}
     assert any("THROUGH" in w for w in result["warnings"])
     assert not camera_walk.camera_walk(stage, [[0, 0, 0], "/World/Nothing"])["ok"]
+
+
+def test_an_empty_leftover_over_does_not_block():
+    stage = _stage("Z", 1.0)
+    stage.OverridePrim("/World/WalkCam")  # what Composer left in its session layer after an undo
+    assert camera_walk.camera_walk(stage, [[0, 0, 0], [0, 3, 0]], dry_run=False)["ok"]
+    assert not camera_walk.camera_walk(stage, [[0, 0, 0], [0, 3, 0]])["ok"]  # now a real rig: refused

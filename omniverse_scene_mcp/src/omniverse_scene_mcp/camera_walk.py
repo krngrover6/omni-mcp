@@ -130,7 +130,10 @@ def camera_walk(stage: Any, points: Any, path: str = "/World/WalkCam", eye_heigh
         return {"ok": False, "error": "use 0.05-50 m/s, 5-720 deg/s, eye height 0-100 m, focal length 5-500 mm"}
     if not isinstance(path, str) or not Sdf.Path.IsValidPathString(path) or path.count("/") < 2:
         return {"ok": False, "error": "path must be a prim path under a group, e.g. /World/WalkCam"}
-    if stage.GetPrimAtPath(path):
+    existing = stage.GetPrimAtPath(path)
+    # Only a DEFINED prim blocks. Seen live 2026-12-09: after undoing a rig, Composer kept an empty `over "WalkCam"`
+    # in its session layer (the viewport had noticed the camera): not a prim to protect.
+    if existing and (existing.IsDefined() or existing.GetChildren()):
         return {"ok": False, "error": f"{path} already exists: pick a new path (or delete the old rig first)"}
     parent = Sdf.Path(path).GetParentPath()
     if not stage.GetPrimAtPath(parent):
