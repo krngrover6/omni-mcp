@@ -89,7 +89,18 @@ def pose_camera(stage: Any, camera_path: str, target: str, index: Any = 0, frame
         xformable.SetXformOpOrder([op])
         op.Set(local)
     mpu = UsdGeom.GetStageMetersPerUnit(stage)
-    return {"ok": True, "camera": camera_path, "index": index, "angle_deg": round(360.0 * index / frames, 2),
+    extra: dict[str, Any] = {}
+    if index == 0:
+        from pxr import UsdLux
+
+        lights = sum(1 for p in stage.Traverse() if p.HasAPI(UsdLux.LightAPI) or p.IsA(UsdLux.BoundableLightBase)
+                     or p.IsA(UsdLux.NonboundableLightBase))
+        extra["lights"] = lights
+        if not lights:
+            # Seen live 2026-12-09: Day05.usda has no lights: flat colours on black in every picture.
+            extra["light_note"] = ("The scene has no lights: the pictures look flat on black. For a portfolio GIF add "
+                                   "a light rig first (scene_lighting_rig(rig='studio_3point'), then Ctrl+Z after).")
+    return {"ok": True, **extra, "camera": camera_path, "index": index, "angle_deg": round(360.0 * index / frames, 2),
             "eye_m": [round(v * mpu, 3) for v in eye], "distance_m": round(distance * mpu, 3),
             "written_to": "session layer (never saved)"}
 

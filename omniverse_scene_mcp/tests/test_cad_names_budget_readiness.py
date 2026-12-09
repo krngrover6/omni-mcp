@@ -159,3 +159,24 @@ def test_gpu_calibrate_learns_a_factor_per_gpu():
     assert model["slope"] == 1.5 and model["overhead_mb"] == 450, model
     from omniverse_scene_mcp import features
     assert features.FEATURES["gpu_calibrate"].location == "stage"
+
+
+def test_exam_readiness_twin_objectives_share_study():
+    """The blueprint lists some objectives twice word for word (1.8 / 6.2): studying one covers both."""
+    from omniverse_scene_mcp.exam import blueprint
+
+    texts: dict = {}
+    for dom in blueprint.blueprint()["domains"]:
+        for obj in dom["objectives"]:
+            texts.setdefault(" ".join(obj["text"].lower().split()), []).append(obj["id"])
+    pairs = [ids for ids in texts.values() if len(ids) > 1]
+    if not pairs:
+        return
+    folder = Path(tempfile.mkdtemp())
+    (folder / "beyond-basics").mkdir()
+    (folder / "beyond-basics" / "index.html").write_text(
+        "<h2>Why is my value ignored once the stage is composed?</h2>", encoding="utf-8")
+    result = exam_readiness.exam_readiness(notes_root=str(folder))
+    status = {row["id"]: row["status"] for dom in result["detail"] for row in dom["objectives_detail"]}
+    for ids in pairs:
+        assert len({status[i] for i in ids}) == 1, (ids, [status[i] for i in ids])

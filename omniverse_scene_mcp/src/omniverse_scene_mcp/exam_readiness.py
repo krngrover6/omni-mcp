@@ -81,6 +81,19 @@ def exam_readiness(notes_root: Any = None) -> dict[str, Any]:
     for idea in ideas:
         for oid in idea["objectives"]:
             studied.setdefault(oid, []).append(f"{idea['notes']}: {idea['idea']}")
+    # The blueprint lists some objectives twice, word for word, under two domains (e.g. 1.8 and 6.2 "Diagnose why a
+    # value authored in some layer is ignored"; 5.5 and 6.4 surprising renders). Each heading matches only ONE id,
+    # so the twin looked blank (seen 2026-12-09: 11 such pairs). Same text = same study.
+    twins: dict[str, list[str]] = {}
+    for dom in data["domains"]:
+        for obj in dom["objectives"]:
+            twins.setdefault(" ".join(str(obj["text"]).lower().split()), []).append(obj["id"])
+    for ids in twins.values():
+        if len(ids) > 1:
+            merged = [entry for oid in ids for entry in studied.get(oid, [])]
+            if merged:
+                for oid in ids:
+                    studied[oid] = list(dict.fromkeys(merged))
     domains, blanks = [], []
     covered_share = total_share = 0.0
     for dom in data["domains"]:

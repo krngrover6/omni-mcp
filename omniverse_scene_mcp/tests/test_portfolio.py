@@ -75,3 +75,17 @@ def test_wide_viewport_moves_the_camera_back():
                                  aspect=877 / 346)["distance_m"]
     assert wide > normal * 1.4, (normal, wide)
     portfolio.pose_camera(stage, "/OmniverseKit_Persp", "/World/Car", restore=True)
+
+
+def test_no_lights_note_on_the_first_picture():
+    _require_pxr()
+    from pxr import UsdLux
+
+    stage = _stage("Y")
+    first = portfolio.pose_camera(stage, "/OmniverseKit_Persp", "/World/Car", 0, 36)
+    assert first["lights"] == 0 and "no lights" in first["light_note"]
+    assert "lights" not in portfolio.pose_camera(stage, "/OmniverseKit_Persp", "/World/Car", 1, 36)
+    UsdLux.DistantLight.Define(stage, "/World/Sun")
+    lit = portfolio.pose_camera(stage, "/OmniverseKit_Persp", "/World/Car", 0, 36)
+    assert lit["lights"] == 1 and "light_note" not in lit
+    portfolio.pose_camera(stage, "/OmniverseKit_Persp", "/World/Car", restore=True)

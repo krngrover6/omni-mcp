@@ -2540,6 +2540,7 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
         if not first.get("ok"):
             return _error(first.get("error") or "the live app could not pose the camera", target="scene")
         plan = {"pictures": frames, "folder": str(folder), "distance_m": first.get("distance_m"),
+                "lights_in_scene": first.get("lights"),
                 "estimated_minutes": round(frames * (max(0.2, min(float(settle_s), 10.0)) + 0.5) / 60, 1)}
         if dry_run is not False:
             return {"ok": True, "dry_run": True, "target": "scene", "plan": plan,
@@ -2583,12 +2584,15 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
                 saved.append(str(final))
         finally:
             restored = await asyncio.to_thread(_live_feature, "turntable_pose", {"target": target, "restore": True})
+        problems_note = first.get("light_note")
         result: dict[str, Any] = {"ok": bool(saved) and not problems, "target": "scene", "plan": plan,
                                   "frames_saved": len(saved), "folder": str(folder),
                                   "camera_restored": bool(restored.get("ok")),
                                   "note": "The camera is back; nothing in your file changed."}
         if problems:
             result["problems"] = problems
+        if problems_note:
+            result["light_note"] = problems_note
         if saved:
             result["flipbook"] = physics_video.flipbook_html(saved, str(folder / "flipbook.html"), fps,
                                                              title=f"Turntable: {target}")
