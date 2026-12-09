@@ -84,7 +84,27 @@ def module_freshness(module: types.ModuleType) -> dict[str, Any] | None:
     if not changed and not missing:
         return {"module": module.__name__, "stale": False}
     return {"module": module.__name__, "stale": True, "changed_functions": changed[:10],
-            "new_on_disk_not_loaded": missing[:10]}
+            "new_on_disk_not_loaded": missing[:10], "loaded_from": _origin(module)}
+
+
+def _origin(module: types.ModuleType) -> dict[str, Any]:
+    """Where this process got the module from, to find WHY it is stale (seen 2026-12-09: Composer kept an old
+    exam_readiness through two reloads while the router had the new one)."""
+    spec = getattr(module, "__spec__", None)
+    loader = getattr(spec, "loader", None) if spec else None
+    cached = getattr(module, "__cached__", None)
+    info: dict[str, Any] = {"file": getattr(module, "__file__", None),
+                            "loader": type(loader).__name__ if loader is not None else None,
+                            "cached": cached, "python": sys.version.split()[0],
+                            "dont_write_bytecode": sys.dont_write_bytecode,
+                            "pycache_prefix": getattr(sys, "pycache_prefix", None)}
+    try:
+        info["source_mtime"] = os.path.getmtime(info["file"])
+        if cached and os.path.isfile(cached):
+            info["cached_mtime"] = os.path.getmtime(cached)
+    except (OSError, TypeError):
+        pass
+    return info
 
 
 def code_freshness() -> dict[str, Any]:
