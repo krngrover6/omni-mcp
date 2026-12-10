@@ -198,6 +198,8 @@ _add("pc_path_fix", "pc_path_fix", "local", "Health & connection", "pc_path_fix"
 _add("pc_first_run", "pc_first_run", "local", "Health & connection")
 _add("robot_course", "robot_vs_source robot_joint_properties", "stage", "Robots", "robot_joint_properties")
 _add("robot_course", "change_kind_report robot_test_stage", "local", "Robots", "robot_test_stage")
+_add("simready", "simready_validate simready_package isaac_remote_check camera_math", "local", "Robots", "simready_package")
+_add("simready", "sensor_mount_check", "stage", "Robots")
 _add("isaac_course", "course_setup_check course_run course_run_status course_checkpoint", "local", "Learning", "course_run")
 _add("instance_help", "instance_edit_help", "stage", "Live insight")
 _add("vehicle_check", "vehicle_symmetry_check", "stage", "Live insight")
