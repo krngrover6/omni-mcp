@@ -43,7 +43,7 @@ def _row(item: str, status: str, detail: str, fix: str = "") -> dict[str, str]:
 
 
 def pc_first_run(workspace: Any = None, old_root: Any = None) -> dict[str, Any]:
-    """Read-only first-day check on a new computer: GPU/driver, Python + pxr, Isaac Sim 6.1, USD Composer build, git,
+    """Read-only first-day check on a new computer: GPU/driver, Python + pxr, Isaac Sim 6.1 and 6.2, USD Composer build, git,
     Docker docs containers, ports, .mcp.json, watchdog, disk space, old absolute paths (old_root, e.g.
     'C:/Users/krngr/Omniverse'), GPU calibration. Returns ok/warn/missing rows, each with its fix, worst first."""
     from . import gpu_budget
@@ -70,6 +70,11 @@ def pc_first_run(workspace: Any = None, old_root: Any = None) -> dict[str, Any]:
     isaac = root / "isaacsim-6.1.0"
     rows.append(_row("Isaac Sim 6.1", "ok" if (isaac / "isaac-sim.bat").is_file() else "missing", str(isaac),
                      "Install Isaac Sim 6.1 into that folder (same version as the laptop)."))
+    isaac62 = root / "isaacsim-6.2.0"
+    rows.append(_row("Isaac Sim 6.2 (NVIDIA course, Isaac Lab 3.0)", "ok" if (isaac62 / "isaac-sim.bat").is_file()
+                     else "missing", str(isaac62),
+                     "Unzip Isaac Sim 6.2.0 into that folder, then recreate the junctions IsaacLab/_isaac_sim and "
+                     "isaacsim-6.2.0/extension_examples (absolute paths) and run course_setup_check."))
     kit = root / "kit-app-template"
     built = any((kit / "_build").glob("windows-x86_64/release/*.bat")) if (kit / "_build").is_dir() else False
     rows.append(_row("USD Composer build", "ok" if built else ("warn" if kit.is_dir() else "missing"),

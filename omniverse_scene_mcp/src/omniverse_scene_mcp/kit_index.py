@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import os
 from dataclasses import dataclass, field
+import re
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,19 @@ def default_root() -> Path:
     env = os.environ.get("OMNIVERSE_ISAAC_ROOT")
     if env:
         return Path(env)
-    return Path(__file__).resolve().parents[3] / "isaacsim-6.1.0"
+    workspace = Path(__file__).resolve().parents[3]
+    found = []  # newest isaacsim-X.Y.Z install wins (6.2 for NVIDIA's 6.2 course), else the 6.1 path as before
+    for path in workspace.glob("isaacsim-*"):
+        match = re.fullmatch(r"isaacsim-(\d+)\.(\d+)\.(\d+)", path.name)
+        if match and (path / "exts").is_dir():
+            found.append((tuple(int(x) for x in match.groups()), path))
+    return max(found)[1] if found else workspace / "isaacsim-6.1.0"
+
+
+def version_label(root: Path | str | None = None) -> str:
+    """'6.2.0' from an isaacsim-6.2.0 folder; the folder name when it does not follow that pattern."""
+    name = Path(root or default_root()).name
+    return name.replace("isaacsim-", "") if name.startswith("isaacsim-") else name
 
 
 @dataclass

@@ -196,6 +196,7 @@ _add("scene_savepoint", "scene_savepoint_restore", "stage", "Scene: change safel
 _add("pc_migration", "pc_migration_check", "local", "Health & connection", "pc_migration_check")
 _add("pc_path_fix", "pc_path_fix", "local", "Health & connection", "pc_path_fix")
 _add("pc_first_run", "pc_first_run", "local", "Health & connection")
+_add("isaac_course", "course_setup_check course_run course_run_status course_checkpoint", "local", "Learning", "course_run")
 _add("instance_help", "instance_edit_help", "stage", "Live insight")
 _add("vehicle_check", "vehicle_symmetry_check", "stage", "Live insight")
 _add("body_axes", "body_axes_explain", "stage", "Live insight")

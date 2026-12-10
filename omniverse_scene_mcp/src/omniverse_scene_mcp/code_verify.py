@@ -74,6 +74,11 @@ class _Obj:
         return f"{prefix}.{name}" if prefix and prefix != "builtins" else name
 
 
+def _kit_version(kit: Any) -> str:
+    from .kit_index import version_label
+    return version_label(getattr(kit, "root", None))
+
+
 def _public(names: list[str]) -> list[str]:
     return [n for n in names if not n.startswith("_")]
 
@@ -154,7 +159,7 @@ class _Checker(ast.NodeVisitor):
                     options = [moved] + options
                 break
         self._problem(line, dotted, "unknown_kit_module",
-                      f"No module {dotted!r} in the installed Isaac Sim 6.1 (checked its exts and extscache).",
+                      f"No module {dotted!r} in the installed Isaac Sim {_kit_version(self.kit)} (checked its exts and extscache).",
                       options[:3], attr=dotted.split(".")[-1])
         return None
 
@@ -168,9 +173,9 @@ class _Checker(ast.NodeVisitor):
         if info is None or (name not in info.names and info.open):
             self.unchecked += 1
             return None
-        if name not in info.names:
+        if name not in info.names and not (name.startswith("__") and name.endswith("__")):  # __file__, __path__...
             self._problem(line, f"{dotted}.{name}", "unknown_kit_name",
-                          f"{dotted} has no {name!r} in the installed Isaac Sim 6.1.",
+                          f"{dotted} has no {name!r} in the installed Isaac Sim {_kit_version(self.kit)}.",
                           difflib.get_close_matches(name, _public(sorted(info.names)), n=3, cutoff=0.5), attr=name)
             return None
         self.kit_checked += 1
@@ -298,7 +303,7 @@ class _Checker(ast.NodeVisitor):
                 self.checked[f"{dotted}.{cls}.{name}"] = 1
             else:
                 self._problem(node.lineno, f"{dotted}.{cls}.{name}", "unknown_kit_name",
-                              f"{dotted}.{cls} has no value {name!r} in the installed Isaac Sim 6.1.",
+                              f"{dotted}.{cls} has no value {name!r} in the installed Isaac Sim {_kit_version(self.kit)}.",
                               difflib.get_close_matches(name, _public(sorted(members)), n=3, cutoff=0.5))
             return None
         if base is None:
@@ -577,7 +582,7 @@ def verify_code(code: str, run: Any = True, docs: Any = False, timeout_s: Any = 
         if checker.kit.available:
             result["kit_checked_names"] = checker.kit_checked
             result["kit_note"] = ("Kit/Isaac modules, functions and enum values were looked up in the installed Isaac "
-                                  "Sim 6.1 files; methods on Kit objects are not checked (the stubs miss some). "
+                                  f"Sim {_kit_version(checker.kit)} files; methods on Kit objects are not checked (the stubs miss some). "
                                   "Composer's Kit may differ slightly: ask kit_docs when unsure.")
         else:
             result["kit_note"] = (f"Isaac Sim install not found at {checker.kit.root}, so Kit/Isaac names were not "
