@@ -443,7 +443,7 @@ def _allowed(script: str | None, root: Path, clone: Path, isaac_path: Path | Non
     return False
 
 
-_RESULT = re.compile(r"^(RESULT|PASS|FAIL|PLAYROOM CHECK|Health|ALL |SOME |OK\b|ERROR|Traceback|.*Error:)", re.I)
+_RESULT = re.compile(r"^(RESULT|PASS\b|FAIL\b|PLAYROOM CHECK|Health|ALL |SOME |OK\b|ERROR|Traceback|.*Error:)", re.I)
 
 
 def course_run(command: str, cwd: Any = None, dry_run: bool = True, timeout_min: float = 30.0,
