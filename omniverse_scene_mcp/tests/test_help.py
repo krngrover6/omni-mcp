@@ -122,9 +122,10 @@ def test_help_without_a_topic_returns_every_group_and_the_quick_start():
     # study/robot tools (mistakes, schemas, diagrams, recordings), and to 84 KB for the 2026-11-26 batch (~33 tools:
     # code/usda checkers, spec builder, digital-twin course audits and edits, MDL looks), and to 90 KB for the
     # 2026-12-02..04 tools (click tools, SDG coach, robot checks, configurator, diff, drift/joint tests, video), and to
-    # 96 KB for the 2026-12-08..09 tools (PC move, labs, savepoints, turntable, camera walk, interview, extensions).
+    # 96 KB for the 2026-12-08..09 tools (PC move, labs, savepoints, turntable, camera walk, interview, extensions),
+    # and to 100 KB for the NVIDIA 6.2 course tools (props, SDG datasets, SIL results) + scene_compare / light_check.
     # Topic help (router_help('graph')) stays small.
-    assert len(text) < 96000, len(text)
+    assert len(text) < 100000, len(text)
     # The result is a copy: changing it never changes the catalog.
     guide["groups"][0]["tools"][0]["name"] = "changed"
     assert tool_guide.TOOL_CATALOG["Scene: look"][0]["name"] == "scene_summary"
