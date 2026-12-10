@@ -239,7 +239,7 @@ _add("sil_course", "sil_results policy_inspect", "local", "Robots")
 _add("composer_review", "scene_compare", "local", "Live insight")
 _add("composer_review", "light_check", "stage", "Live insight")
 _add("course_docs", "course_doc_search course_page_windows", "local", "Knowledge & docs")
-_add("course_study", "course_lesson_brief course_glossary course_progress", "local", "Knowledge & docs")
+_add("course_study", "course_lesson_brief course_glossary course_progress course_cards course_words", "local", "Knowledge & docs")
 _add("props_course", "prop_drop_place prop_drop_measure prop_drop_cleanup", "kit", "Robots",
      "prop_drop_place prop_drop_measure prop_drop_cleanup")
 _add("robot_live_tests", "snap_limits_run pose_errors_run", "kit", "Robots", "snap_limits_run pose_errors_run")

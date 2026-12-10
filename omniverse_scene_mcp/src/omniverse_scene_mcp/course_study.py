@@ -164,9 +164,12 @@ def course_glossary(word: str, limit: int = 3, course_root: Any = None) -> dict[
         return {"ok": False, "error": "Give a word or short phrase."}
     esc = re.escape(w).replace(r"\ ", r"[\s-]+")
     defining = re.compile(
-        rf"(?:^|\b(?:a|an|the|this|each|every)\s+)[`*]*{esc}(?:e?s)?[`*]*(?:\s*\([^)]*\))?[,]?\s+"
+        # the sentence STARTS with the word ("A seed fixes ...", "**Damping** decides ..."), and what follows the
+        # verb is an explanation, not a value list ("Translate is (0, 0, 0)", "The rules are `RC.001`")
+        rf"^\s*(?:(?:a|an|the|this|each|every)\s+(?-i:[A-Z][A-Za-z]+\s+)?)?[`*]*{esc}(?:e?s)?[`*]*(?:\s*\([^)]*\))?[,]?\s+"
         rf"(?:is|are|means|fixes|holds|says|describes|tells|stores|lets|gives|sets|measures|counts|checks|"
-        rf"keeps|decides|turns|maps|records|controls|marks|names)\b", re.I)
+        rf"keeps|decides|turns|maps|records|controls|marks|names)\b(?!\s*(?:[(`\d]|about\b|now\b|still\b))",
+        re.I)
     mention = re.compile(rf"\b{esc}", re.I)
     found, uses, examples = [], 0, []
     for order, (key, path) in enumerate(_ordered(clone)):
@@ -188,7 +191,7 @@ def course_glossary(word: str, limit: int = 3, course_root: Any = None) -> dict[
     for f in found:
         if f["sentence"] not in seen:
             seen.add(f["sentence"])
-            best.append({k: v for k, v in f.items() if k not in ("order", "strength")})
+            best.append({**{k: v for k, v in f.items() if k not in ("order", "strength")}, "defines": f["strength"] == 2})
         if len(best) >= limit:
             break
     first = None
@@ -284,3 +287,108 @@ def course_progress(mark: Any = None, unmark: Any = None, note: str = "", dry_ru
         out["change"] = changed + ("" if dry_run is False else " (preview: dry_run=False saves it)")
         out["file"] = str(PROGRESS_FILE)
     return out
+
+
+# ---------------------------------------------------------------- question cards + word lists
+def _qa_pairs(text: str) -> list[dict[str, str]]:
+    """Every course question with its hidden answer: the paragraph before ':::{dropdown} Answer' (images, videos,
+    plain step lines skipped) + the dropdown text up to ':::'."""
+    lines = text.splitlines()
+    out = []
+    for i, line in enumerate(lines):
+        if not line.strip().startswith(":::{dropdown} Answer"):
+            continue
+        ans = []
+        for nxt in lines[i + 1:]:
+            if nxt.strip() == ":::":
+                break
+            if nxt.strip() and not nxt.strip().startswith(("![", ":")):
+                ans.append(nxt.strip())
+        q, j = "", i - 1
+        while j >= 0:
+            s = lines[j].strip()
+            if s and not s.startswith(("![", "```", ":", "#", "<")):
+                if "?" in s or s.startswith("**Predict"):
+                    q = s
+                    break
+                if not q:
+                    q = s                                 # remember, keep looking for a real question
+            if s.startswith("#"):
+                break
+            j -= 1
+        q = re.sub(r"^\s*(?:[-*]\s+|\d+\.\s+)?\*\*Predict[^*]*:\*\*\s*", "", q)
+        q = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", ic._clean(q))
+        a = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", ic._clean(" ".join(ans)))
+        if q and a and "?" in q:
+            out.append({"front": q[:300], "back": a[:800], "line": i + 1})
+    return out
+
+
+def course_cards(lesson: Any = None, module: Any = None, dry_run: bool = True, limit: int = 40,
+                 course_root: Any = None) -> dict[str, Any]:
+    """The course's own questions + hidden answers as flashcards (offline). Preview by default; dry_run=False adds
+    them to your card box (card_due / card_answer), tag 'isaac-course', source 'isaac course <lesson>'."""
+    from . import study_memory as sm
+    clone = _clone(course_root)
+    if not clone.is_dir():
+        return {"ok": False, "error": f"Course clone not found at {clone}"}
+    if lesson:
+        path = ic._find_page(clone, str(lesson))
+        if not path:
+            return {"ok": False, "error": f"No course page matches {lesson!r}"}
+        pages = [path]
+    else:
+        pages = [p for k, p in _ordered(clone) if not module or k == str(module)]
+    cards = []
+    for p in pages:
+        for qa in _qa_pairs(p.read_text(encoding="utf-8", errors="replace")):
+            cards.append({**qa, "lesson": _key(clone, p)})
+    cards = cards[:max(1, int(limit))]
+    out = {"ok": True, "cards": len(cards), "preview": [{k: c[k] for k in ("lesson", "front", "back")} for c in cards[:5]],
+           "plain": f"{len(cards)} course question(s) with answers"}
+    if dry_run is not False:
+        out["next_step"] = "course_cards(..., dry_run=False) adds them; then card_due shows the fronts"
+        return out
+    added = 0
+    for c in cards:
+        r = sm.add_card(c["front"], c["back"], tags=["isaac-course", c["lesson"].split("/")[0]],
+                        source=f"isaac course {c['lesson']}", dry_run=False)
+        added += bool(r.get("ok"))
+    out.update({"added": added, "plain": f"added {added} card(s); card_due(tag='isaac-course') to practise"})
+    return out
+
+
+_BOLD = re.compile(r"\*\*([A-Za-z][A-Za-z0-9 \-]{2,40})\*\*")
+_UI = re.compile(r"^(Play|Stop|Pause|Run Test|Save|Open|File|Edit|Window|Create|Add|Select|Check|Predict|Apply|"
+                 r"Import|Export|OK|Cancel|Close|Property|Stage|Tools?|Physics|Show By Type|Approximation)\b", re.I)
+
+
+def course_words(lesson: str, limit: int = 15, course_root: Any = None) -> dict[str, Any]:
+    """Words to know before a lesson: the lesson's bold terms (menu clicks left out) that the course defines
+    somewhere, each with the course's own sentence; earliest-lesson definitions first."""
+    clone = _clone(course_root)
+    path = ic._find_page(clone, str(lesson))
+    if not path:
+        return {"ok": False, "error": f"No course page matches {lesson!r}"}
+    text = path.read_text(encoding="utf-8", errors="replace")
+    seen, words = set(), []
+    for m in _BOLD.finditer(text):
+        w = m.group(1).strip()
+        if w.lower() in seen or _UI.match(w) or w.isupper() and len(w) > 6:
+            continue
+        seen.add(w.lower())
+        words.append(w)
+    found, undefined = [], []
+    for w in words:
+        g = course_glossary(w, limit=1, course_root=course_root)
+        if g.get("definitions") and g["definitions"][0].get("defines"):
+            found.append({"word": w, "means": g["definitions"][0]["sentence"],
+                          "from": g["definitions"][0]["lesson"]})
+        else:
+            undefined.append(w)
+        if len(found) >= int(limit):
+            break
+    return {"ok": True, "lesson": _key(clone, path), "words": found, "no_course_definition": undefined[:20],
+            "plain": f"{len(found)} word(s) to know before {_key(clone, path)}"
+                     + (f"; {len(undefined)} more bold term(s) the course never defines in one sentence"
+                        if undefined else "")}

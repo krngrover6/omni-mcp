@@ -126,7 +126,27 @@ def test_progress_mark_and_runs():
             assert back["done"] == 0
 
 
+def test_cards_and_words():
+    with tempfile.TemporaryDirectory() as tmp:
+        clone, _ = _setup(tmp)
+        c = cs.course_cards("sdg/01", course_root=str(clone))
+        assert c["cards"] == 1 and c["preview"][0]["front"] == "What happens with the same seed twice?"
+        assert c["preview"][0]["back"] == "The same layout." and "dry_run=False" in c["next_step"]
+        from omniverse_scene_mcp import study_memory as sm
+        with mock.patch.object(sm, "memory_dir", lambda: Path(tmp) / "mem"):
+            (Path(tmp) / "mem").mkdir()
+            added = cs.course_cards(module="sdg", dry_run=False, course_root=str(clone))
+            assert added["added"] == 1
+            cards = json.loads((Path(tmp) / "mem" / "cards.json").read_text(encoding="utf-8"))
+            assert cards[0]["source"] == "isaac course sdg/01-why" and "isaac-course" in cards[0]["tags"]
+        w = cs.course_words("sdg/02", course_root=str(clone))
+        assert [x["word"] for x in w["words"]] == ["render product"]
+        assert "camera plus a resolution" in w["words"][0]["means"]
+        # a value list or a mid-sentence mention is not a definition
+        assert not cs.course_glossary("layout", course_root=str(clone))["definitions"]
+
+
 def test_registered():
     from omniverse_scene_mcp.features import FEATURES
-    for name in ("course_lesson_brief", "course_glossary", "course_progress"):
+    for name in ("course_lesson_brief", "course_glossary", "course_progress", "course_cards", "course_words"):
         assert FEATURES[name].module == "course_study"
