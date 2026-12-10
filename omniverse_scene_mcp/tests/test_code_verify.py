@@ -9,6 +9,7 @@ except ImportError:  # pragma: no cover
     raise unittest.SkipTest("USD Python bindings (pxr) are not installed")
 
 from omniverse_scene_mcp import features
+from omniverse_scene_mcp import code_verify
 from omniverse_scene_mcp.code_verify import verify_code
 
 BAD = '''from pxr import Usd, UsdGeom, UsdPhysics
@@ -110,7 +111,7 @@ def test_docs_attach_pages_and_survive_a_dead_server():
 def test_registered_as_read_only_local_tool_without_internal_params():
     spec = features.FEATURES["usd_code_verify"]
     assert spec.location == "local" and spec.mutates is False
-    assert set(features.signature("usd_code_verify").parameters) == {"code", "run", "docs", "timeout_s", "scene_file"}
+    assert set(features.signature("usd_code_verify").parameters) == {"code", "run", "docs", "timeout_s", "scene_file", "path"}
 
 
 def _fake_kit(tmp):
@@ -227,3 +228,40 @@ def test_scene_file_run_lists_only_prims_the_code_created():
         result = verify_code("from pxr import UsdGeom\nimport omni.usd\nstage = omni.usd.get_context().get_stage()\n"
                              "UsdGeom.Sphere.Define(stage, '/World/Ball')\n", scene_file=str(scene))
         assert result["run"]["created_prims"] == ["/World/Ball"] and result["run"]["removed_prims"] == []
+
+
+def test_long_code_is_checked_in_full_but_not_run_and_keeps_file_line_numbers():
+    filler = "".join(f"def helper_{i}(value):\n    return value + {i}\n\n" for i in range(900))
+    code = "from pxr import Usd\n" + filler + "stage = Usd.Stage.CreateInMemory()\nstage.OpenX('a.usda')\nUsd.Stage.OpenX('a.usda')\n"
+    assert len(code) > code_verify.MAX_CODE_CHARS
+    result = code_verify.verify_code(code, run=True)
+    assert result["ok"] and "not run" in result["long_file_note"] and "ran" not in result
+    wrong = [p for p in result["problems"] if "OpenX" in p["name"]]
+    assert wrong and wrong[-1]["line"] == code.count("\n")  # the line in the whole file
+    too_long = code_verify.verify_code("x = 1\n" * 80_000)
+    assert not too_long["ok"] and "longer than" in too_long["error"]
+    assert not code_verify.verify_code(code, scene_file="x.usda")["ok"]
+
+
+def test_path_reads_a_workspace_py_file_only():
+    import os
+    import tempfile
+    from pathlib import Path
+
+    from omniverse_scene_mcp import file_stage
+
+    root = file_stage.default_workspace_root()
+    tmp = Path(tempfile.mkdtemp(dir=root))
+    try:
+        script = tmp / "probe.py"
+        script.write_text("from pxr import Usd\nUsd.Stage.OpenX('a')\n", encoding="utf-8")
+        result = code_verify.verify_code(path=str(script), run=False)
+        assert result["ok"] and result["problems"][0]["line"] == 2 and result["path"] == str(script)
+        assert not code_verify.verify_code("x = 1", path=str(script))["ok"]  # not both
+        outside = os.path.join(tempfile.gettempdir(), "outside_probe.py")
+        assert "outside the workspace" in code_verify.verify_code(path=outside)["error"]
+        assert ".py" in code_verify.verify_code(path=str(tmp / "notes.txt"))["error"]
+    finally:
+        for item in tmp.iterdir():
+            item.unlink()
+        tmp.rmdir()

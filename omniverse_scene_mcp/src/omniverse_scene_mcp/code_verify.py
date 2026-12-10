@@ -42,7 +42,8 @@ _KIT_RENAMES = (
 import re as _re
 
 _KIT_GETTER = _re.compile(r"^(get_\w+|acquire_\w+|\w+_interface)$")  # same rule as kit_members.py
-MAX_CODE_CHARS = 20000
+MAX_CODE_CHARS = 20000  # longest code that is also RUN on a practice scene
+MAX_CHECK_CHARS = 400_000  # longer code (whole course scripts) gets the name checks only, not run
 MAX_PROBLEMS = 20
 MAX_DOC_QUERIES = 3
 
@@ -540,9 +541,31 @@ def _live_kit_check(checker: _Checker, ask: Callable[[str, list[str]], Any] | No
                                                           "bridge needs a reload)." if failed else "")}
 
 
-def verify_code(code: str, run: Any = True, docs: Any = False, timeout_s: Any = 20.0, scene_file: Any = None,
+def _read_code_file(path: Any) -> str:
+    """A .py file inside the workspace (~/microduck/... maps to the workspace copy), read as text."""
+    import os  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    from .file_stage import _course_folder_alias, _is_within, default_workspace_root  # noqa: PLC0415
+
+    root = default_workspace_root().resolve()
+    candidate = Path(os.path.expanduser(str(path)))
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    candidate = _course_folder_alias(candidate, root)
+    if candidate.suffix.lower() != ".py":
+        raise ValueError(f"path must be a .py file: {path}")
+    if not _is_within(Path(os.path.abspath(candidate)), root):
+        raise ValueError(f"path is outside the workspace {root}: {path}")
+    real = candidate.resolve()
+    if not _is_within(real, root) or not real.is_file():
+        raise ValueError(f"no such file in the workspace: {path}")
+    return real.read_text(encoding="utf-8", errors="replace")
+
+
+def verify_code(code: str = "", run: Any = True, docs: Any = False, timeout_s: Any = 20.0, scene_file: Any = None,
                 runner: Callable[[list[str]], list[dict[str, Any]]] | None = None,
-                kit_members: Callable[[str, list[str]], Any] | None = None) -> dict[str, Any]:
+                kit_members: Callable[[str, list[str]], Any] | None = None, path: Any = None) -> dict[str, Any]:
     """Check USD Python code before using it: every pxr name and method is looked up on the real USD classes (an
     invented call is reported with its line and the closest real names), then run=True runs it on a throwaway practice
     scene and docs=True attaches NVIDIA doc pages for the main calls. scene_file= runs it on a flattened COPY of that
@@ -550,13 +573,33 @@ def verify_code(code: str, run: Any = True, docs: Any = False, timeout_s: Any = 
     scene does not have, with the closest real paths. Read-only.
 
     verdict is 'ok' (no problem found and, when run, it ran), 'problems' or 'syntax_error'. Values of unknown type
-    (function parameters, Kit objects) are skipped and counted in 'unchecked', never guessed."""
+    (function parameters, Kit objects) are skipped and counted in 'unchecked', never guessed.
+
+    path='scripts/x.py' (or ~/microduck/...) checks a .py file in the workspace instead of pasted code. Code longer
+    than 20,000 characters (e.g. whole course scripts) is checked in full but NOT run: run is switched off and
+    'long_file_note' says so. Line numbers are those of the whole file."""
     if Usd is None:
         return {"ok": False, "error": "USD Python bindings (pxr) are not available in the router's Python"}
+    if path is not None and str(path).strip():
+        if isinstance(code, str) and code.strip():
+            return {"ok": False, "error": "give code or path, not both"}
+        try:
+            code = _read_code_file(path)
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "error": str(exc)}
     if not isinstance(code, str) or not code.strip():
-        return {"ok": False, "error": "code must be a non-empty string of Python"}
+        return {"ok": False, "error": "code must be a non-empty string of Python (or path= a .py file)"}
+    if len(code) > MAX_CHECK_CHARS:
+        return {"ok": False, "error": f"code is longer than {MAX_CHECK_CHARS} characters"}
+    long_note = None
     if len(code) > MAX_CODE_CHARS:
-        return {"ok": False, "error": f"code is longer than {MAX_CODE_CHARS} characters"}
+        if scene_file is not None:
+            return {"ok": False, "error": f"scene_file runs need code under {MAX_CODE_CHARS} characters; this is "
+                                          f"{len(code)}. Run without scene_file to check the names."}
+        long_note = (f"Long code ({len(code)} characters, over {MAX_CODE_CHARS}): every name in the whole file was "
+                     "checked, but it was not run on a practice scene." if run is True else
+                     f"Long code ({len(code)} characters): every name in the whole file was checked.")
+        run = False
     try:
         tree = ast.parse(code)
     except SyntaxError as exc:
@@ -575,6 +618,10 @@ def verify_code(code: str, run: Any = True, docs: Any = False, timeout_s: Any = 
         "calls_argument_checked": checker.arg_checked,
         "unchecked": checker.unchecked, "pxr_modules": sorted(set(checker.pxr_modules)),
     }
+    if long_note:
+        result["long_file_note"] = long_note
+    if path is not None and str(path).strip():
+        result["path"] = str(path)
     if kit_live is not None:
         result["kit_live"] = kit_live
     if checker.kit_imports:
