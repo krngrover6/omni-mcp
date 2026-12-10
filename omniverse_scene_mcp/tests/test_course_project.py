@@ -36,7 +36,7 @@ def Xform "World"
 '''
 END = START.replace("sdg-00-start: the playroom.", "sdg-02-end: golf ball labeled.").replace(
     "double radius = 0.02", 'double radius = 0.02\n        custom string course:class = "ball"')
-PAGE = "# Your First Dataset\n\nWe render frames.\n"
+PAGE = "# Your First Dataset\n\nWe render frames.\n\n## Label It\n\nGive `/World/Golf` the `course:class` ball.\n"
 
 
 def _setup(tmp: str):
@@ -62,6 +62,8 @@ def test_milestone_diff_shows_what_is_missing():
         assert r["answer_file"].endswith("sdg-02-end.usda") and r["your_file"].endswith("playroom_sdg.usda")
         assert not r["same"] and any("course:class" in d for d in r["differences"]), r["differences"]
         assert r["nvidia_note"].startswith("SDG milestone sdg-02-end")
+        hint = r["how_the_page_says"][0]
+        assert hint["section"] == "Label It" and "/World/Golf" in hint["page_says"], r["how_the_page_says"]
         (duck / "synthetic-data" / "playroom_sdg.usda").write_text(END, encoding="utf-8")
         assert cp.course_milestone_diff("sdg/02", course_root=str(clone), microduck=str(duck))["same"]
         gone = cp.course_milestone_diff("sdg/02", mine=str(Path(tmp) / "nope.usda"),

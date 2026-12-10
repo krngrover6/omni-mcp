@@ -138,9 +138,12 @@ def course_milestone_diff(lesson: str, mine: Any = None, max_lines: int = 40,
         s = re.sub(r"^removed\b", "extra in yours (not in NVIDIA's):", s)
         turned.append(s)
     same = not changes
+    page_lines = page.read_text(encoding="utf-8", errors="replace").splitlines()
+    hints = [{"difference": d, **h} for d in turned for h in [_page_hint(d, page_lines)] if h]
     return {"ok": True, "lesson": f"{module}/{page.stem}", "your_file": str(mine_path), "answer_file": str(answer),
             "answer_is": why, "same": same, "nvidia_note": _doc(duck, answer.name),
             "differences": turned[:max_lines],
+            "how_the_page_says": hints[:max_lines],
             "counts": {"missing_in_yours": res.get("added"), "extra_in_yours": res.get("removed"),
                        "values_differ": res.get("prims_with_changed_values"), "moved": res.get("prims_moved_in_world")},
             "read_as": "A = your file, B = NVIDIA's answer: 'added' = only in NVIDIA's, 'removed' = only in yours, "
@@ -148,6 +151,39 @@ def course_milestone_diff(lesson: str, mine: Any = None, max_lines: int = 40,
             "plain": ("your file matches NVIDIA's finished scene" if same else
                       f"vs {answer.name}: {res.get('added')} prim(s) missing in yours, {res.get('removed')} extra, "
                       f"{res.get('prims_with_changed_values')} with other values")}
+
+
+def _squash(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def _page_hint(diff: str, lines: list[str]) -> dict | None:
+    """The line on the lesson page that tells you how to make this difference go away: a line naming the prim
+    AND the property wins, then the property, then the prim ('PingPong' also finds 'ping-pong ball')."""
+    paths = re.findall(r"(/[A-Za-z_][\w/]*)", diff)
+    prim = paths[0].rstrip("/").rsplit("/", 1)[-1] if paths else ""
+    prop = next((p for p in re.findall(r"\b([a-z][\w]*(?::[\w]+)+)\b", diff)), "")
+    if "active" in diff and not prop:
+        prop = "activ"                                        # Activate / active / inactive
+    if not prim and not prop:
+        return None
+    section, best, best_score = "", None, 0
+    for i, line in enumerate(lines):
+        if line.startswith("#"):
+            section = line.lstrip("#").strip()
+            continue
+        flat = _squash(line)
+        score = ((4 if paths and paths[0] in line else 0)            # the exact prim path beats a word
+                 + (2 if prim and _squash(prim) in flat else 0) + (1 if prop and _squash(prop) in flat else 0))
+        if score > best_score:
+            best, best_score = (i, section, line), score
+            if score == 7:
+                break
+    if not best:
+        return None
+    i, sec, line = best
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", ic._clean(line.strip()))
+    return {"section": sec, "line": i + 1, "page_says": text[:300]}
 
 
 def _prim_set(path: Path) -> dict[str, Any]:

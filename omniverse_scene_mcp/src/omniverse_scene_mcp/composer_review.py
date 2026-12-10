@@ -196,7 +196,7 @@ def scene_compare(file_a: str, file_b: str, root: str | None = None, max_lines: 
         x, y = a[p], b[p]
         mine: list[tuple[str, str]] = []
         if x["active"] != y["active"]:
-            mine.append(("active", "deactivated" if x["active"] else "activated"))
+            mine.append(("active", "on -> off (deactivated)" if x["active"] else "off -> on (activated)"))
         if x.get("instanceable") != y.get("instanceable"):
             mine.append(("instanceable", f"{x.get('instanceable')} -> {y.get('instanceable')}"))
         if x["type"] != y["type"]:
