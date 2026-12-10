@@ -2188,6 +2188,45 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
                                                            "hold_s": hold_s, "groups": groups, "joints": joints},
                                        dry_run)
 
+    @app.tool(name="prop_drop_test")
+    async def prop_drop_test(asset: str, at: list | None = None, height: float = 0.2, push_velocity: list | None = None,
+                             seconds: float = 3.0, measured_mass_kg: float | None = None,
+                             dry_run: bool = True) -> dict:
+        """Isaac Sim, live (course check_asset.py / 01 push test): drops your prop file `height` m onto the open
+        scene's floor at `at` (x, y; default the course's (-1.5, 0)), or pushes it (push_velocity, e.g. [1.5, 0, 0]),
+        then reports settle time, rest height vs expected, tilt, sinking, distance rolled and the RUNTIME mass PhysX
+        uses (vs measured_mass_kg). The asset goes into the SESSION layer under a parent prim (its own transform and
+        scale stay intact) and is removed again; the simulation is stopped. Nothing saved. Start STOPPED."""
+        if not isinstance(seconds, (int, float)) or isinstance(seconds, bool) or not 0.5 <= seconds <= 20:
+            return _error("seconds must be 0.5-20", target="scene")
+        args = {"asset": asset, "at": at or [-1.5, 0.0], "height": height, "push_velocity": push_velocity}
+        if dry_run is not False:
+            return {"target": "scene", **await asyncio.to_thread(_live_feature, "prop_drop_place",
+                                                                 {**args, "dry_run": True})}
+        # Physics first (play, pause), THEN place: a prop placed before Play falls during the play/pause half second.
+        started = await _play_then_pause()
+        if not started.get("ok"):
+            return {"target": "scene", **started}
+        plan: dict = {}
+        result: dict = {}
+        try:
+            placed = await asyncio.to_thread(_live_feature, "prop_drop_place", {**args, "dry_run": False})
+            plan = placed.get("plan", {})
+            if not placed.get("ok"):
+                return {"target": "scene", **placed}
+            result = await asyncio.to_thread(
+                _live_feature, "prop_drop_measure",
+                {"body": plan.get("body"), "seconds": seconds, "expected_rest_z":
+                 None if plan.get("expected_rest_z") is None else plan["expected_rest_z"], "measured_mass_kg":
+                 measured_mass_kg, "dry_run": False}, 300.0)
+        finally:
+            if not router._scene.simulation_status().get("stopped"):
+                await asyncio.to_thread(router._scene.simulation_stop)
+            await asyncio.sleep(0.3)
+            cleaned = await asyncio.to_thread(_live_feature, "prop_drop_cleanup", {"dry_run": False})
+        return {"target": "scene", "plan": plan, **result, "cleaned_up": cleaned.get("removed"),
+                "put_back": "Drop-test prim removed from the session layer, simulation stopped. Nothing saved."}
+
     @app.tool(name="robot_pose_errors")
     async def robot_pose_errors(robot: str | None = None, pose: dict | None = None, settle_s: float = 2.0,
                                 tolerance_deg: float = 3.0, dry_run: bool = True) -> dict:

@@ -611,7 +611,11 @@ def units_check(stage: Any, prim: Any = None) -> dict[str, Any]:
                          "expected_scale": expected, "real_size_m": None if real is None else round(real, 4),
                          "likely_label": likely[:2], "problems": problems, "notes": notes})
     worst = next((row for row in rows if row["problems"]), None)
+    from .props_course import scale_trap_check
+
+    trap = scale_trap_check(stage)
     return {"ok": True, "read_only": True, "stage_units": _unit_name(stage_mpu), "stage_up": stage_up,
+            "hidden_asset_scale": trap["findings"],
             "assets_checked": counts["ok"] + counts["with_problems"], "with_problems": counts["with_problems"],
             "manual_label_fixes": counts["manual_label_fixes"],
             "assets": rows, "rows_truncated": counts["ok"] + counts["with_problems"] > len(rows),

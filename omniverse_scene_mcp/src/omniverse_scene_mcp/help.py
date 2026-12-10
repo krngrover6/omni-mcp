@@ -234,6 +234,8 @@ TOOL_CATALOG: dict[str, list[dict[str, Any]]] = {
               "joint_step_response(joint='/World/arm/j1')", True, True),
         _tool("robot_snap_to_limits", "NVIDIA's Gain Tuner Snap to Limits: pass / blocked / fail per joint.",
               "robot_snap_to_limits(tolerance_rad=0.01, groups=[['left_*'],['right_*'],['neck*','head*']])", True, True),
+        _tool("prop_drop_test", "Drop or push your prop in Isaac: settle time, rest height, tilt, runtime mass.",
+              "prop_drop_test(asset='soda_can.usda', measured_mass_kg=0.384)", True, True),
         _tool("robot_pose_errors", "Set a pose, settle, list target vs actual angle per joint (3 deg rule).",
               "robot_pose_errors(pose={'left_knee': 70})", True, True),
         _tool("physics_to_video", "Physics run -> PNGs + GIF + flipbook.", "physics_to_video(frames=120)", True, True),

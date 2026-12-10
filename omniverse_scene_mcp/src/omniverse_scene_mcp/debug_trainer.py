@@ -214,6 +214,7 @@ def _physics_checks(stage: Any, prims: list[Any]) -> list[dict[str, Any]]:
                                     "It is kinematic: physics will not move it (right for a belt, wrong for a box).",
                                     "If it should fall, turn kinematic off (scene_make_rigid_body kinematic=False)."))
     cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "render"])
+    out += _heavy_support_checks(stage, rigid, cache)
     dynamic = [p for p in rigid if not _kinematic(p) and _has_collider(p) and p.IsA(UsdGeom.Gprim)][:MAX_OVERLAP_BODIES]
     boxes = {p.GetPath(): cache.ComputeWorldBound(p).ComputeAlignedRange() for p in dynamic}
     for a, b in combinations(dynamic, 2):
@@ -224,6 +225,50 @@ def _physics_checks(stage: Any, prims: list[Any]) -> list[dict[str, Any]]:
             out.append(_finding("warning", "overlap", a, "They jump or explode apart the moment you press Play.",
                                 f"It starts inside {b.GetPath()}; PhysX pushes overlapping bodies apart hard.",
                                 "Move them apart so they only touch."))
+    return out
+
+
+def _heavy_support_checks(stage: Any, rigid: list[Any], cache: Any) -> list[dict[str, Any]]:
+    """Course playroom fault: the SimReady floor is a DYNAMIC 25-tonne rigid body; on Play it falls with everything
+    on it. A wide, flat dynamic body (or one over a tonne) with other bodies resting on it = heavy_dynamic_support."""
+    out: list[dict[str, Any]] = []
+    mpu = UsdGeom.GetStageMetersPerUnit(stage) or 1.0
+    up = 2 if UsdGeom.GetStageUpAxis(stage) == "Z" else 1
+    boxes = {p.GetPath(): cache.ComputeWorldBound(p).ComputeAlignedRange() for p in rigid}
+    for prim in rigid:
+        if _kinematic(prim):
+            continue
+        box = boxes[prim.GetPath()]
+        if box.IsEmpty():
+            continue
+        size = [v * mpu for v in box.GetSize()]
+        flat = [size[i] for i in range(3) if i != up]
+        mass_attr = prim.GetAttribute("physics:mass")
+        mass = mass_attr.Get() if mass_attr and mass_attr.HasAuthoredValue() else None
+        wide = min(flat) >= 2.0 and size[up] <= 0.2 * min(flat)
+        if not (wide or (mass is not None and mass >= 1000)):
+            continue
+        top = box.GetMax()[up]
+        riders = []
+        for other in rigid:
+            if other == prim or other.GetPath().HasPrefix(prim.GetPath()):
+                continue
+            ob = boxes[other.GetPath()]
+            if ob.IsEmpty():
+                continue
+            mid = ob.GetMidpoint()
+            inside = all(box.GetMin()[i] <= mid[i] <= box.GetMax()[i] for i in range(3) if i != up)
+            if inside and ob.GetMin()[up] >= top - 0.05 / mpu:
+                riders.append(str(other.GetPath()))
+        if riders or mass is not None and mass >= 1000:
+            weight = f"{mass:g} kg" if mass is not None else f"{size[0]:.1f} x {size[1 if up == 2 else 2]:.1f} m"
+            out.append(_finding("error" if riders else "warning", "heavy_dynamic_support", prim,
+                                "Press Play: the floor (and everything on it) falls away.",
+                                f"It is a DYNAMIC rigid body ({weight}) that other things rest on"
+                                + (f" ({len(riders)}, e.g. {riders[0]})" if riders else "")
+                                + ": gravity pulls it down like any toy.",
+                                "Turn on Kinematic Enabled on it IN YOUR SCENE (an over in the scene layer), not in "
+                                "the vendor's asset: it then stays put and still collides."))
     return out
 
 

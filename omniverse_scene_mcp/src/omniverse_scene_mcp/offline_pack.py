@@ -35,6 +35,11 @@ MAX_FILES = 300
 NV_FOLDER = "nv"
 NV_HOST = "omniverse-content-production.s3.us-west-2.amazonaws.com"
 _NV_HOSTS = {NV_HOST, "omniverse-content-production.s3-us-west-2.amazonaws.com"}
+# NVIDIA's SimReady assets on Hugging Face: "huggingface.co/datasets/nvidia/simready-assets/resolve/<40-char rev>"
+# is 95 characters before the asset's own path; it becomes "hf/<rev>" (seen 2026-12-10: the course playroom).
+HF_FOLDER = "hf"
+HF_HOST = "huggingface.co"
+_HF_PREFIX = ["datasets", "nvidia", "simready-assets", "resolve"]
 _SKIP_DEPS = ("/.thumbs/",)  # MDL thumbnail annotations: browser pictures, never rendered
 
 
@@ -49,6 +54,8 @@ def _safe_parts(url: str) -> list[str] | None:
         if part in (".", "..") or ":" in part or "\\" in part or part.strip(" .") == "":
             return None
         clean.append(part)
+    if clean[0] == HF_HOST and clean[1:5] == _HF_PREFIX and len(clean) > 5:
+        clean = [HF_FOLDER, *clean[5:]]
     return clean
 
 
@@ -73,7 +80,10 @@ def _url_of(local: Path, pack_root: Path) -> str | None:
     if len(parts) < 2:
         return None
     host = NV_HOST if parts[0] == NV_FOLDER else parts[0]
-    return "https://" + host + "/" + "/".join(urllib.parse.quote(p) for p in parts[1:])
+    rest = list(parts[1:])
+    if parts[0] == HF_FOLDER:
+        host, rest = HF_HOST, [*_HF_PREFIX, *rest]
+    return "https://" + host + "/" + "/".join(urllib.parse.quote(p) for p in rest)
 
 
 def _dep_dest(parent_url: str, parent_dest: Path, dep_url: str, pack_root: Path) -> Path | None:
