@@ -109,6 +109,46 @@ def _row(item: str, status: str, detail: str, fix: str = "") -> dict[str, str]:
         row["fix"] = fix
     return row
 
+def _is_link(path: Path) -> bool:
+    try:
+        return path.is_junction() or path.is_symlink()  # is_junction: Python 3.12+
+    except (AttributeError, OSError):
+        return os.path.islink(path)
+
+
+def course_folder_layout(home: Any = None, course_files: Any = None, workspace: Any = None) -> dict[str, Any]:
+    """Where the course folder should live so it moves with the workspace: the real folder is
+    <workspace>/microduck, and %USERPROFILE%/microduck (what the scripts read as ~/microduck) is a junction to it.
+    Returns a status row (ok / warn / missing) with the exact PowerShell fix, also after a PC move."""
+    home_path = microduck_root(home)
+    real = (Path(workspace) if workspace else _workspace()) / "microduck"
+    src = Path(course_files) if course_files else course_clone(None) / "course-files"
+    junction = f"New-Item -ItemType Junction -Path \"{home_path}\" -Target \"{real}\""
+    copy = f"robocopy \"{src}\" \"{real}\" /E"
+    item = "Course folder ~/microduck"
+    if _is_link(home_path):
+        target = Path(os.path.realpath(home_path))
+        if target.is_dir() and os.path.normcase(str(target)) == os.path.normcase(str(real.resolve())):
+            row = _row(item, "ok", f"{home_path} is a junction to {real} (inside the workspace: it moves with it)")
+        elif target.is_dir():
+            row = _row(item, "warn", f"{home_path} is a link to {target}, not to {real}",
+                       "Fine if you meant it; to move with the workspace point it at <workspace>/microduck.")
+        else:
+            fix = f"Remove-Item \"{home_path}\"   (removes only the broken junction); " +                   ("" if real.is_dir() else copy + "; ") + junction
+            row = _row(item, "missing", f"{home_path} is a junction to {target}, which does not exist (normal after "
+                       "moving the workspace to another PC: junctions hold absolute paths)", fix)
+    elif home_path.is_dir():
+        row = _row(item, "warn", f"{home_path} is a real folder OUTSIDE the workspace: copying the workspace to the "
+                   "new PC leaves it behind",
+                   f"Move it: robocopy \"{home_path}\" \"{real}\" /E /MOVE; then {junction}")
+    else:
+        fix = ("" if real.is_dir() else copy + "; ") + junction
+        row = _row(item, "missing", f"{home_path} does not exist (every course script reads ~/microduck/..., which is "
+                   f"this folder on Windows). The real folder belongs in the workspace ({real}) so it moves with it.",
+                   fix + "   (robocopy again after a git pull of the course: it overwrites changed course files)")
+    return {"row": row, "home": str(home_path), "workspace_folder": str(real)}
+
+
 
 def _is_lfs_pointer(path: Path) -> bool:
     try:
@@ -175,8 +215,8 @@ def _blocked_lessons(clone: Path, missing: list[str]) -> dict[str, list[str]]:
 def course_setup_check(course_root: Any = None, microduck: Any = None, isaac: Any = None,
                        network: bool = True) -> dict[str, Any]:
     """Read-only: is this PC ready for NVIDIA's "Getting Started With Isaac Sim" (6.2) course? Checks the course clone
-    (Git LFS files real, not pointers), the course folder %USERPROFILE%\\microduck (the scripts' ~/microduck) and its
-    5 sub-folders, files NVIDIA held back (models, policies, eval datasets) and which lessons they block, Isaac Sim
+    (Git LFS files real, not pointers), the course folder (real folder <workspace>/microduck so it moves with the
+    workspace; %USERPROFILE%\\microduck, the scripts' ~/microduck, is a junction to it) and its 5 sub-folders, files NVIDIA held back (models, policies, eval datasets) and which lessons they block, Isaac Sim
     6.2 + the 10 extensions the lessons use, the scoring venv, the GPU driver (course: 595+) and VRAM (16 GB), and
     whether Hugging Face / NVIDIA S3 answer. Every row: ok / warn / missing with the exact fix; worst first."""
     rows: list[dict[str, str]] = []
@@ -204,17 +244,13 @@ def course_setup_check(course_root: Any = None, microduck: Any = None, isaac: An
 
     root = microduck_root(microduck)
     missing_held: list[str] = []
-    if not root.is_dir():
-        src = course_files if course_files.is_dir() else clone / "course-files"
-        rows.append(_row("Course folder ~/microduck", "missing", f"{root} does not exist (every course script reads "
-                         "~/microduck/..., which is this folder on Windows)",
-                         f"robocopy \"{src}\" \"{root}\" /E   (the Windows form of the course's `cp -rT course-files "
-                         "~/microduck`; run it again after a git pull, it overwrites changed course files)"))
-    else:
+    layout = course_folder_layout(root, course_files)
+    rows.append(layout["row"])
+    if root.is_dir():
         absent = [name for name in COURSE_FOLDERS if not (root / name).is_dir()]
-        rows.append(_row("Course folder ~/microduck", "warn" if absent else "ok",
-                         f"{root}" + (f": missing sub-folders {absent}" if absent else ": all 5 sub-folders present"),
-                         f"robocopy \"{course_files}\" \"{root}\" /E"))
+        if absent:
+            rows.append(_row("Course sub-folders", "warn", f"missing {absent} in {root}",
+                             f"robocopy \"{course_files}\" \"{layout['workspace_folder']}\" /E"))
         if course_files.is_dir():
             stale = []
             for src_file in course_files.rglob("*"):

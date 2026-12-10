@@ -75,6 +75,10 @@ def pc_first_run(workspace: Any = None, old_root: Any = None) -> dict[str, Any]:
                      else "missing", str(isaac62),
                      "Unzip Isaac Sim 6.2.0 into that folder, then recreate the junctions IsaacLab/_isaac_sim and "
                      "isaacsim-6.2.0/extension_examples (absolute paths) and run course_setup_check."))
+    if (root / "microduck").is_dir():  # NVIDIA course folder: real folder in the workspace, junction in the home folder
+        from .isaac_course import course_folder_layout
+
+        rows.append(course_folder_layout(workspace=root)["row"])
     kit = root / "kit-app-template"
     built = any((kit / "_build").glob("windows-x86_64/release/*.bat")) if (kit / "_build").is_dir() else False
     rows.append(_row("USD Composer build", "ok" if built else ("warn" if kit.is_dir() else "missing"),
