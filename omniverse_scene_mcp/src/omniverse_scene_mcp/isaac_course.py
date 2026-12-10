@@ -400,7 +400,7 @@ def course_command(command: str, cwd: Any = None, microduck: Any = None, isaac: 
                     break
     elif program.endswith(".sh") or program == "bash" or program in ("scp", "ssh", "sha256sum", "ffmpeg"):
         return {"ok": False, "kind": "bash", "error": f"{program!r} is a Linux shell step with no direct Windows "
-                "form here.", "fix": "sweep_sim.sh / sweep_runner.sh get PowerShell versions with the SIL tools; "
+                "form here.", "fix": "sweep_sim.sh / sweep_runner.sh: run them in WSL2 Ubuntu (no PowerShell port yet); "
                 "cosmos_run.sh / scp need the Linux GPU machine (optional lesson); sha256sum -> "
                 "Get-FileHash -Algorithm SHA256 <file>."}
     else:
