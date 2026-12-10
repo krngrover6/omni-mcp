@@ -126,15 +126,16 @@ def simready_package(source: str, package_dir: str, dry_run: bool = True, isaac:
     dry_run=True shows the command; dry_run=False starts it in the background (course_run). When course_run_status
     says it finished, run simready_validate(<package_dir>/<name>.usda, 'robot'): the course goes 41/7 -> 48/0."""
     script = microduck_root(None) / "robot-import" / "scripts" / "04b6_package_duck.py"
-    if not script.is_file():
-        return {"ok": False, "error": f"Course script not found: {script} (course_setup_check)"}
     src, out = Path(str(source)).expanduser(), Path(str(package_dir)).expanduser()
-    command = f'./python.sh "{script.as_posix()}" "{src.as_posix()}" "{out.as_posix()}"'
     warnings = []
     if not src.is_file():
         warnings.append(f"Source not found: {src}")
     if out.exists() and any(out.iterdir()):
         warnings.append(f"{out} already has files: RC.001 (clean folder) fails if old files stay. Use an empty folder.")
+    if not script.is_file():
+        return {"ok": False, "written": False, "warnings": warnings,
+                "error": f"Course script not found: {script} (course_setup_check)"}
+    command = f'./python.sh "{script.as_posix()}" "{src.as_posix()}" "{out.as_posix()}"'
     result = course_run(command, dry_run=dry_run or bool(warnings), isaac=isaac)
     result["warnings"] = warnings
     root_file = out / f"{out.name}.usda"
