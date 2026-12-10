@@ -24,7 +24,7 @@ from . import isaac_course as ic
 
 PREFIX = {"building": "building", "authoring": "authoring", "sdg": "sdg", "sil": "sil"}
 _MILESTONE = re.compile(r"^(building|authoring|sdg|sil)-([0-9]+[a-z0-9]*)-(?:[a-z]+-)?(start|end)\.usda$")
-_SAVE_AS = re.compile(r"`(~/microduck/[^`]+\.usda?|[\w.-]+\.usda?)`")
+_SAVE_AS = re.compile(r"`(~/microduck/[^`]+\.usda?|[\w./-]+\.usda?)`")
 
 
 def _milestones(duck: Path) -> list[dict]:
@@ -46,47 +46,71 @@ def _order(num: str) -> tuple:
     return (int(m.group(1)), m.group(2)) if m else (999, num)
 
 
-def _answer_for(module: str, num: str, duck: Path) -> tuple[Path | None, str]:
-    """NVIDIA's finished state of lesson <num>: its own -end file, else the next lesson's -start file."""
+def _answer_for(module: str, num: str, duck: Path, setup_page: bool = False) -> tuple[Path | None, str]:
+    """NVIDIA's finished state of lesson <num>: its own -end file; for a 'before you start' page its own -start
+    file (the setup MAKES the start state); else the NEAREST later milestone (a next lesson's -start = the state
+    before it; a later lesson's -end also holds that lesson's work, said so)."""
     ms = [m for m in _milestones(duck) if m["module"] == module]
     end = [m for m in ms if m["lesson"] == num and m["kind"] == "end"]
     if end:
         return end[0]["path"], f"{end[0]['path'].name} (NVIDIA's end of this lesson)"
-    later = sorted((m for m in ms if m["kind"] == "start" and _order(m["lesson"]) > _order(num)),
-                   key=lambda m: _order(m["lesson"]))
-    if later:
-        return later[0]["path"], (f"{later[0]['path'].name} (start of lesson {later[0]['lesson']} = NVIDIA's "
-                                  f"finished state before it)")
-    later_end = sorted((m for m in ms if m["kind"] == "end" and _order(m["lesson"]) > _order(num)),
-                       key=lambda m: _order(m["lesson"]))
-    if later_end:
-        return later_end[0]["path"], (f"{later_end[0]['path'].name} (end of lesson {later_end[0]['lesson']}: "
-                                      "ALSO holds the work of the lessons after this one, so expect extra "
-                                      "'missing in yours' lines from them)")
-    return None, ""
+    own_start = [m for m in ms if m["lesson"] == num and m["kind"] == "start"]
+    if setup_page and own_start:
+        return own_start[0]["path"], f"{own_start[0]['path'].name} (the state this setup page builds)"
+    later = sorted((m for m in ms if _order(m["lesson"]) > _order(num)),
+                   key=lambda m: (_order(m["lesson"]), m["kind"] == "end"))
+    if not later:
+        return None, ""
+    m = later[0]
+    if m["kind"] == "start":
+        return m["path"], f"{m['path'].name} (start of lesson {m['lesson']} = NVIDIA's finished state before it)"
+    return m["path"], (f"{m['path'].name} (end of lesson {m['lesson']}: ALSO holds the work of the lessons after "
+                       "this one, so expect extra 'missing in yours' lines from them)")
 
 
 # The file a module keeps working in when a page has no Save As step of its own.
 WORKING_FILE = {"sdg": "synthetic-data/playroom_sdg.usda", "building": "robot-import/my_microduck.usda"}
 
 
-def _saved_file(page: Path, duck: Path) -> Path | None:
-    """The file the page tells you to save with File > Save As."""
-    lines = page.read_text(encoding="utf-8", errors="replace").splitlines()
-    for i, line in enumerate(lines):
-        if "Save As" not in line:
+# "Save it as", "Save the stage as", "Save to", "save it beside it as" (up to 3 small words in between)
+_SAVE_VERB = re.compile(r"\b[Ss]ave[sd]?(?:\s+[a-z]+){0,3}?\s+(?:as|to|into)\b")
+# where a module's files live in ~/microduck (a bare `06-sensors.usda` "in the same folder" goes here)
+MODULE_FOLDER = {"building": "robot-import", "authoring": "authoring", "sdg": "synthetic-data", "sil": "sil"}
+
+
+def _saved_files(page: Path, duck: Path) -> list[dict]:
+    """Every file a page tells you to save: only what comes AFTER 'Save ... as/to' counts (a sentence that opens
+    NVIDIA's authoring-04-end.usda and saves it as playroom_backdrop.usda gives the backdrop), placeholders like
+    <your_object> are skipped."""
+    module = next((k for k, v in ic.MODULES.items() if v == page.parent.name), "")
+    out, seen = [], set()
+    for i, line in enumerate(page.read_text(encoding="utf-8", errors="replace").splitlines()):
+        m = _SAVE_VERB.search(line)
+        if not m:
             continue
-        for near in lines[i:i + 4]:
-            for ref in _SAVE_AS.findall(near):
-                if "milestones/" in ref:
-                    continue
-                if ref.startswith("~/microduck/"):
-                    return duck / ref.split("~/microduck/", 1)[1]
-                hits = [p for p in duck.rglob(ref) if "milestones" not in p.parts]
-                if hits:
-                    return hits[0]
-                return duck / page.parent.name / ref        # not saved yet: say where it will be
-    return None
+        sentence = re.split(r"(?<=[.!?])\s|\(", line[m.end():], maxsplit=1)[0]   # same sentence, not "(the supplied ...)"
+        refs = _SAVE_AS.findall(sentence)
+        if not refs or "<" in refs[0] or refs[0] in seen:      # only the FIRST file after the verb is the save
+            continue
+        ref = refs[0]
+        seen.add(ref)
+        row = {"course_name": ref, "line": i + 1}
+        if ref.startswith("~/microduck/"):
+            row["path"] = duck / ref.split("~/microduck/", 1)[1]
+        elif "/" in ref:                                     # work/my_robot_01_import.usd: the page names no root
+            hits = list(duck.rglob(os.path.basename(ref)))
+            row["path"] = hits[0] if hits else duck / MODULE_FOLDER.get(module, "") / ref
+            row["folder_not_stated"] = True
+        else:
+            row["path"] = duck / MODULE_FOLDER.get(module, "") / ref
+        out.append(row)
+    return out
+
+
+def _saved_file(page: Path, duck: Path) -> Path | None:
+    """The page's first saved SCENE file (the one to compare with NVIDIA's milestone)."""
+    files = _saved_files(page, duck)
+    return files[0]["path"] if files else None
 
 
 def course_milestone_diff(lesson: str, mine: Any = None, max_lines: int = 40,
@@ -102,7 +126,7 @@ def course_milestone_diff(lesson: str, mine: Any = None, max_lines: int = 40,
         return {"ok": False, "error": f"{module or page.parent.name} has no milestone files (only building, "
                                       "authoring, sdg, sil do)"}
     num = _lesson_num(page.stem)
-    answer, why = _answer_for(module, num, duck)
+    answer, why = _answer_for(module, num, duck, setup_page="before-you-start" in page.stem)
     if not answer:
         return {"ok": False, "lesson": f"{module}/{page.stem}",
                 "error": "NVIDIA ships no finished file at or after this lesson in this module",
@@ -276,3 +300,42 @@ def _doc(duck: Path, name: str) -> str:
         return ""
     m = re.search(r'doc\s*=\s*"""(.*?)"""', hit.read_text(encoding="utf-8", errors="replace")[:6000], re.S)
     return " ".join(m.group(1).split())[:600] if m else ""
+
+
+def course_project_status(with_diff: bool = False, module: Any = None, course_root: Any = None,
+                          microduck: Any = None) -> dict[str, Any]:
+    """Read-only project dashboard: every file the course tells you to save, lesson by lesson: saved yet?
+    when? size? With with_diff=True each saved scene is also compared with NVIDIA's milestone for its lesson
+    (slower: opens both)."""
+    import datetime as _dt
+    clone = ic.course_clone(course_root)
+    if not clone.is_dir():
+        return {"ok": False, "error": f"Course clone not found at {clone}"}
+    duck = ic.microduck_root(microduck)
+    rows, saved, total = [], 0, 0
+    for key, page in ic._lessons(clone):
+        if module and key != str(module):
+            continue
+        for f in _saved_files(page, duck):
+            total += 1
+            p = f["path"]
+            row = {"lesson": f"{key}/{page.stem}", "file": f["course_name"], "line": f["line"],
+                   "saved": p.exists()}
+            if p.exists():
+                saved += 1
+                st = p.stat()
+                row["modified"] = _dt.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")
+                row["kb"] = round(st.st_size / 1024, 1)
+                if with_diff and p.suffix == ".usda" and key in PREFIX:
+                    d = course_milestone_diff(f"{key}/{page.stem}", mine=str(p), max_lines=3,
+                                              course_root=course_root, microduck=microduck)
+                    row["vs_nvidia"] = (d.get("plain", "")
+                                        if d.get("ok") else d.get("error"))
+            rows.append(row)
+    nxt = next((r for r in rows if not r["saved"]), None)
+    return {"ok": True, "files": rows, "saved": saved, "total": total,
+            "next_file_to_make": nxt,
+            "note": "a file can exist because a TOOL TEST built it (my_microduck.usda was built by course_run on "
+                    "2026-12-10), not because you did the lesson: course_progress tracks what you studied",
+            "plain": f"{saved} of {total} course files saved"
+                     + (f"; next: {nxt['file']} ({nxt['lesson']}, page line {nxt['line']})" if nxt else "")}

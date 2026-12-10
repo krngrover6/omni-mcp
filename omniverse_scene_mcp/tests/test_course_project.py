@@ -91,3 +91,23 @@ def test_registered():
     from omniverse_scene_mcp.features import FEATURES
     assert FEATURES["course_milestone_diff"].module == "course_project"
     assert FEATURES["course_where_am_i"].location == "local"
+    assert FEATURES["course_project_status"].module == "course_project"
+
+
+def test_project_status_lists_saves():
+    with tempfile.TemporaryDirectory() as tmp:
+        duck, clone = _setup(tmp)
+        page = clone / "docs" / ic.MODULES["sdg"] / "00-before-you-start.md"
+        page.write_text(
+            "# Setup\n\n"
+            "3. Save a copy as `~/microduck/synthetic-data/playroom_sdg.usda`.\n"
+            "Open `milestones/sdg-00-start.usda` and save it beside it as `backdrop.usda` (the supplied "
+            "`other.usda` is the finished version).\n"
+            "Save your file as `~/microduck/x/<your_object>.usda`.\n", encoding="utf-8")
+        r = cp.course_project_status(course_root=str(clone), microduck=str(duck))
+        names = [f["file"] for f in r["files"]]
+        assert names == ["~/microduck/synthetic-data/playroom_sdg.usda", "backdrop.usda"], names
+        assert r["files"][0]["saved"] and not r["files"][1]["saved"]
+        assert r["next_file_to_make"]["file"] == "backdrop.usda" and r["plain"].startswith("1 of 2")
+        d = cp.course_milestone_diff("sdg/00", course_root=str(clone), microduck=str(duck))
+        assert d["answer_file"].endswith("sdg-00-start.usda") and d["same"], d
