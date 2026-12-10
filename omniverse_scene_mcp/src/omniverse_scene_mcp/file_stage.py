@@ -60,6 +60,7 @@ def resolve_scene_file(
         candidate = root / candidate
     if candidate.suffix.lower() not in USD_EXTENSIONS:
         raise SceneFileError(f"Not a USD file (expected {', '.join(sorted(USD_EXTENSIONS))}): {candidate}")
+    candidate = _course_folder_alias(candidate, root)
     if not allow_outside_workspace:
         # Lexical check first (os.path.abspath does no I/O): never touch UNC/SMB shares or reveal whether
         # files outside the workspace exist. The resolved check below still catches links that leave it.
@@ -133,6 +134,16 @@ def _file_uri_to_path(uri: str) -> str:
     if _DRIVE.match(rest) and rest.startswith("/"):
         rest = rest[1:]
     return rest
+
+
+def _course_folder_alias(candidate: Path, root: Path) -> Path:
+    """NVIDIA's Isaac Sim course reads ~/microduck; here that is a junction to <workspace>/microduck. Map the home path
+    to the workspace copy lexically (no I/O outside the workspace), so ~/microduck/... files can be read as scenes."""
+    home_course = Path(os.path.abspath(os.path.join(os.path.expanduser("~"), "microduck")))
+    lexical = Path(os.path.abspath(candidate))
+    if not _is_within(lexical, home_course) or not (root / "microduck").is_dir():
+        return candidate
+    return root / "microduck" / os.path.relpath(lexical, home_course)
 
 
 def _is_within(path: Path, root: Path) -> bool:

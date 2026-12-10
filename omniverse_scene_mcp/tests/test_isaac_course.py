@@ -200,3 +200,20 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
             print("ok", name)
+
+
+def test_scene_files_under_home_microduck_are_read_from_the_workspace_copy():
+    from omniverse_scene_mcp import file_stage
+
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "microduck" / "robot-import").mkdir(parents=True)
+    (tmp / "microduck" / "robot-import" / "duck.usda").write_text("#usda 1.0\n", encoding="utf-8")
+    home_path = os.path.join(os.path.expanduser("~"), "microduck", "robot-import", "duck.usda")
+    resolved = file_stage.resolve_scene_file(home_path, workspace_root=tmp)
+    assert Path(resolved) == (tmp / "microduck" / "robot-import" / "duck.usda").resolve(), resolved
+    elsewhere = os.path.join(os.path.expanduser("~"), "Documents", "x.usda")
+    try:
+        file_stage.resolve_scene_file(elsewhere, workspace_root=tmp)
+        raise AssertionError("a file outside the workspace must still be refused")
+    except file_stage.SceneFileError:
+        pass
