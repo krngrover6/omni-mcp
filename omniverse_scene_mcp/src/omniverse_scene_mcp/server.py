@@ -2160,6 +2160,44 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
         await asyncio.sleep(0.3)
         return {"ok": True}
 
+    async def _paused_live_test(feature: str, args: dict, dry_run: bool, timeout: float = 600.0) -> dict:
+        """Play -> pause -> run a Kit test feature (it stops the simulation itself) -> make sure it is stopped."""
+        started = await _play_then_pause()
+        if not started.get("ok"):
+            return {"target": "scene", **started}
+        try:
+            result = await asyncio.to_thread(_live_feature, feature, {**args, "dry_run": dry_run is not False},
+                                           timeout)
+        finally:
+            if not router._scene.simulation_status().get("stopped"):
+                await asyncio.to_thread(router._scene.simulation_stop)
+        return {"target": "scene", **result}
+
+    @app.tool(name="robot_snap_to_limits")
+    async def robot_snap_to_limits(robot: str | None = None, tolerance_rad: float = 0.01, hold_s: float = 1.0,
+                                   groups: list | None = None, joints: list | None = None,
+                                   dry_run: bool = True) -> dict:
+        """Isaac Sim, live (course 04a2/04b5 "Snap to Limits"): runs NVIDIA's own Gain Tuner test on the robot: each
+        joint goes to its lower limit, holds, to its upper limit, holds, then home. Per joint: pass (both limits
+        reached), blocked (stopped short and stayed still: gravity, own body, floor; gains are fine) or fail (still
+        moving/wobbling: gains). Headline like the Gain Tuner ("ALL JOINTS PASSED"). Course: tolerance_rad=0.06,
+        groups=[["left_*"],["right_*"],["neck*","head*"]] (one Sequence per leg). robot = a prim path under which the
+        articulation root is found (default: the first one). Start STOPPED; the tool plays/pauses/stops, nothing is
+        saved. dry_run=True only lists the joints and sequences."""
+        return await _paused_live_test("snap_limits_run", {"robot": robot, "tolerance_rad": tolerance_rad,
+                                                           "hold_s": hold_s, "groups": groups, "joints": joints},
+                                       dry_run)
+
+    @app.tool(name="robot_pose_errors")
+    async def robot_pose_errors(robot: str | None = None, pose: dict | None = None, settle_s: float = 2.0,
+                                tolerance_deg: float = 3.0, dry_run: bool = True) -> dict:
+        """Isaac Sim, live (course 05/07 pose check, key 0 in 05_pose_keys.py): sets a pose ({joint: degrees};
+        None = the drive targets already in the scene) in the session layer, simulates settle_s, then lists target vs
+        actual angle per joint, worst first, with the course's 3-degree rule. Puts the targets back and stops; nothing
+        saved. Start STOPPED. dry_run=True shows the targets only."""
+        return await _paused_live_test("pose_errors_run", {"robot": robot, "pose": pose, "settle_s": settle_s,
+                                                           "tolerance_deg": tolerance_deg}, dry_run)
+
     @app.tool(name="joint_step_response")
     async def joint_step_response(joint: str, step: float = 30.0, frames: int = 180, dry_run: bool = True) -> dict:
         """Isaac Sim, live: give one robot joint a step command (step degrees for a hinge, stage units for a slider)

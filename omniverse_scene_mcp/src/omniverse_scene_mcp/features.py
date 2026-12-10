@@ -232,6 +232,7 @@ _add("asset_map", "asset_map", "local", "Assets & physics", "asset_map")
 _add("variant_proxy", "variant_fill_proxy", "stage", "Scene: change safely", "variant_fill_proxy")
 _add("configurator", "configurator_build", "stage", "Scene: change safely", "configurator_build")
 _add("joint_response", "joint_step_measure", "kit", "Robots", "joint_step_measure")
+_add("robot_live_tests", "snap_limits_run pose_errors_run", "kit", "Robots", "snap_limits_run pose_errors_run")
 _add("asset_edit", "asset_collect material_library_create", "local", "Assets & physics",
      "asset_collect material_library_create")
 _add("kit_members", "kit_object_members:object_members", "kit", "Knowledge & docs")
