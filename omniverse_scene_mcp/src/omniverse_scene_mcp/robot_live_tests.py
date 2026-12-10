@@ -23,6 +23,8 @@ from typing import Any
 
 MAX_STEPS = 30000  # 8+ minutes of simulated time at 60 Hz: far beyond the test's own timeouts
 POSE_TOLERANCE_DEG = 3.0
+AFTER_PLAY = ("Like any Play in Isaac, the file now shows as changed (joint states 0, physics-scene settings, render "
+              "settings): Isaac writes these itself, not the test. Don't save them; close with Don't Save.")
 
 
 # ------------------------------------------------------------------------------------------------------------ pure parts
@@ -221,7 +223,7 @@ def snap_limits_run(robot: Any = None, tolerance_rad: float = 0.01, hold_s: floa
     summary = snap_summary(rows)
     return {"ok": True, "dry_run": False, "plan": plan, **summary, "rows": rows, "steps": steps,
             "simulated_s": round(steps / rate, 1), "notes": notes,
-            "put_back": "Articulation reset, simulation stopped. Nothing saved.",
+            "put_back": "Articulation reset, simulation stopped. Nothing saved.", "after_play": AFTER_PLAY,
             "plain": f"{summary['headline']} ({summary['counts']['pass']} pass, {summary['counts']['blocked']} "
                      f"blocked, {summary['counts']['fail']} fail) at tolerance {tolerance_rad:g} rad "
                      f"({math.degrees(tolerance_rad):.1f} deg), {round(steps / rate, 1)} s simulated."}
@@ -299,4 +301,4 @@ def pose_errors_run(robot: Any = None, pose: Any = None, settle_s: float = 2.0,
     if moving:
         notes.append(f"Still moving after {settle_s:g} s (> 5 deg/s): {', '.join(moving[:6])}. Try a longer settle_s.")
     return {"ok": True, "dry_run": False, "plan": plan, **table, "notes": notes,
-            "put_back": "Pose targets restored, simulation stopped. Nothing saved."}
+            "put_back": "Pose targets restored, simulation stopped. Nothing saved.", "after_play": AFTER_PLAY}
