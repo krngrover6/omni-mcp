@@ -234,6 +234,7 @@ _add("configurator", "configurator_build", "stage", "Scene: change safely", "con
 _add("joint_response", "joint_step_measure", "kit", "Robots", "joint_step_measure")
 _add("props_course", "prop_check collider_fit_check scale_trap_check scene_contract_check", "stage", "Robots")
 _add("props_course", "inertia_for path_usage_find isaac_launch", "local", "Robots")
+_add("sdg_course", "course_models_status course_dataset_check", "local", "Simulation & screenshots")
 _add("props_course", "prop_drop_place prop_drop_measure prop_drop_cleanup", "kit", "Robots",
      "prop_drop_place prop_drop_measure prop_drop_cleanup")
 _add("robot_live_tests", "snap_limits_run pose_errors_run", "kit", "Robots", "snap_limits_run pose_errors_run")
