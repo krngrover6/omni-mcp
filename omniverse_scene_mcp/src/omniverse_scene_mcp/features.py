@@ -238,6 +238,7 @@ _add("sdg_course", "course_models_status course_dataset_check", "local", "Simula
 _add("sil_course", "sil_results policy_inspect", "local", "Robots")
 _add("composer_review", "scene_compare", "local", "Live insight")
 _add("composer_review", "light_check", "stage", "Live insight")
+_add("instancing_lab", "instance_refine_preview point_instancer_check", "stage", "Live insight")
 _add("course_docs", "course_doc_search course_page_windows", "local", "Knowledge & docs")
 _add("course_study", "course_lesson_brief course_glossary course_progress course_cards course_words", "local", "Knowledge & docs")
 _add("course_project", "course_milestone_diff course_where_am_i course_project_status", "local", "Robots")

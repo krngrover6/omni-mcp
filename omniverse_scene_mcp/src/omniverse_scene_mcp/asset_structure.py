@@ -238,6 +238,7 @@ def mesh_check(stage: Any, root_path: Any = None) -> dict[str, Any]:
     problems: list[dict[str, Any]] = []
     meshes = faces_total = clean = 0
     no_uv = 0
+    subdivided_normals = left_handed = double_sided = subsets_seen = 0
     budget = {"faces": SAMPLE_FACES, "sampled": False}  # only used without numpy
     for prim in Usd.PrimRange(start, Usd.TraverseInstanceProxies()):
         if not prim.IsA(UsdGeom.Mesh) or meshes >= MAX_MESHES:
@@ -267,6 +268,26 @@ def mesh_check(stage: Any, root_path: Any = None) -> dict[str, Any]:
             have = len(normals.Get() or [])
             if want is not None and have != want:
                 issues.append(f"{have} normals for interpolation {mesh.GetNormalsInterpolation()} (needs {want})")
+            scheme = str(mesh.GetSubdivisionSchemeAttr().Get())
+            if scheme != "none":
+                subdivided_normals += 1
+                issues.append(f"subdivisionScheme is {scheme}"
+                              + (" (the fallback: nothing authored)" if not mesh.GetSubdivisionSchemeAttr()
+                                 .HasAuthoredValue() else "")
+                              + " but normals are authored: a renderer that subdivides ignores them and rounds the "
+                              "shape off. CAD parts and scans want subdivisionScheme = \"none\".")
+        if str(mesh.GetOrientationAttr().Get()) == "leftHanded":
+            left_handed += 1
+        if mesh.GetDoubleSidedAttr().Get():
+            double_sided += 1
+        for family in sorted(UsdGeom.Subset.GetAllGeomSubsetFamilyNames(mesh)):
+            subsets_seen += 1
+            valid, why = UsdGeom.Subset.ValidateFamily(mesh, UsdGeom.Tokens.face, family)
+            if not valid:
+                ftype = UsdGeom.Subset.GetFamilyType(mesh, family)
+                issues.append(f"GeomSubset family '{family}' ({ftype}) is not valid: "
+                              f"{' '.join(str(why).split())[:200]}"
+                              + (" (partition = every face in exactly one subset)" if ftype == "partition" else ""))
         st = UsdGeom.PrimvarsAPI(prim).GetPrimvar("st")
         if st and st.HasAuthoredValue():
             values = st.Get() or []
@@ -291,6 +312,11 @@ def mesh_check(stage: Any, root_path: Any = None) -> dict[str, Any]:
             clean += 1
     return {"ok": True, "read_only": True, "meshes": meshes, "faces": faces_total, "clean": clean,
             "with_problems": meshes - clean, "without_uvs": no_uv, "problems": problems,
+            "subdivided_with_normals": subdivided_normals, "left_handed": left_handed,
+            "double_sided": double_sided, "geomsubset_families": subsets_seen,
+            "winding_note": (f"{left_handed} mesh(es) are leftHanded: clockwise corners face you there (renderers "
+                             "honour it; tools that ignore it show them inside-out)." if left_handed else
+                             "All meshes rightHanded: counter-clockwise corners face you (Guide 19 ch. 10)."),
             "zero_area_check": "every face (numpy)" if _np is not None else
             (f"sampled: first {SAMPLE_FACES:,} faces (no numpy here; inside Kit every face is checked)"
              if budget["sampled"] else "every face"),
