@@ -147,8 +147,18 @@ def course_folder_layout(home: Any = None, course_files: Any = None, workspace: 
     home_path = microduck_root(home)
     real = (Path(workspace) if workspace else _workspace()) / "microduck"
     src = Path(course_files) if course_files else course_clone(None) / "course-files"
-    junction = f"New-Item -ItemType Junction -Path \"{home_path}\" -Target \"{real}\""
-    copy = f"robocopy \"{src}\" \"{real}\" /E"
+    if os.name == "nt":
+        junction = f"New-Item -ItemType Junction -Path \"{home_path}\" -Target \"{real}\""
+        copy = f"robocopy \"{src}\" \"{real}\" /E"
+        unlink = f"Remove-Item \"{home_path}\"   (removes only the broken junction)"
+        move = f"robocopy \"{home_path}\" \"{real}\" /E /MOVE"
+        again = "robocopy again after a git pull of the course: it overwrites changed course files"
+    else:  # Linux: a symlink does the junction's job
+        junction = f"ln -s \"{real}\" \"{home_path}\""
+        copy = f"mkdir -p \"{real}\" && cp -r \"{src}/.\" \"{real}/\""
+        unlink = f"rm \"{home_path}\"   (removes only the broken link)"
+        move = f"mv \"{home_path}\" \"{real}\""
+        again = "copy again after a git pull of the course: it overwrites changed course files"
     item = "Course folder ~/microduck"
     if _is_link(home_path):
         target = Path(os.path.realpath(home_path))
@@ -158,18 +168,18 @@ def course_folder_layout(home: Any = None, course_files: Any = None, workspace: 
             row = _row(item, "warn", f"{home_path} is a link to {target}, not to {real}",
                        "Fine if you meant it; to move with the workspace point it at <workspace>/microduck.")
         else:
-            fix = f"Remove-Item \"{home_path}\"   (removes only the broken junction); " +                   ("" if real.is_dir() else copy + "; ") + junction
+            fix = f"{unlink}; " +                   ("" if real.is_dir() else copy + "; ") + junction
             row = _row(item, "missing", f"{home_path} is a junction to {target}, which does not exist (normal after "
                        "moving the workspace to another PC: junctions hold absolute paths)", fix)
     elif home_path.is_dir():
         row = _row(item, "warn", f"{home_path} is a real folder OUTSIDE the workspace: copying the workspace to the "
                    "new PC leaves it behind",
-                   f"Move it: robocopy \"{home_path}\" \"{real}\" /E /MOVE; then {junction}")
+                   f"Move it: {move}; then {junction}")
     else:
         fix = ("" if real.is_dir() else copy + "; ") + junction
         row = _row(item, "missing", f"{home_path} does not exist (every course script reads ~/microduck/..., which is "
-                   f"this folder on Windows). The real folder belongs in the workspace ({real}) so it moves with it.",
-                   fix + "   (robocopy again after a git pull of the course: it overwrites changed course files)")
+                   f"this folder). The real folder belongs in the workspace ({real}) so it moves with it.",
+                   fix + f"   ({again})")
     return {"row": row, "home": str(home_path), "workspace_folder": str(real)}
 
 
@@ -371,8 +381,8 @@ def _expand(token: str, home: str) -> str:
 
 
 def course_command(command: str, cwd: Any = None, microduck: Any = None, isaac: Any = None) -> dict[str, Any]:
-    """Translate one course terminal command (Linux) into the Windows form: program, arguments, working folder.
-    Pure text; nothing runs."""
+    """Translate one course terminal command into what course_run starts on THIS computer: program, arguments,
+    working folder ("powershell" = the Windows line, "terminal" = the bash line). Pure text; nothing runs."""
     root = microduck_root(microduck)
     isaac_path = isaac_root(isaac)
     home = os.path.expanduser("~").replace("\\", "/")
@@ -423,6 +433,11 @@ def course_command(command: str, cwd: Any = None, microduck: Any = None, isaac: 
                 if hint in script and folder != "<isaac>":
                     work = root / folder
                     break
+    elif (program.endswith(".sh") or program == "bash" or program in ("scp", "ssh", "sha256sum", "ffmpeg")) \
+            and os.name != "nt":
+        return {"ok": False, "kind": "bash", "error": f"{program!r} is a shell step: course_run only runs the "
+                "course's Python steps.", "fix": "Run it yourself in a terminal, exactly as the page writes it "
+                "(this PC is Linux, the course's own OS)."}
     elif program.endswith(".sh") or program == "bash" or program in ("scp", "ssh", "sha256sum", "ffmpeg"):
         return {"ok": False, "kind": "bash", "error": f"{program!r} is a Linux shell step with no direct Windows "
                 "form here.", "fix": "sweep_sim.sh / sweep_runner.sh: run them in WSL2 Ubuntu (no PowerShell port yet); "
@@ -445,9 +460,11 @@ def course_command(command: str, cwd: Any = None, microduck: Any = None, isaac: 
     if script and not script.is_absolute():
         script = work / script
     ps_args = " ".join('"' + a + '"' if (" " in a or not a) else a for a in resolved)
+    sh_args = " ".join(shlex.quote(a) for a in resolved)
     return {"ok": True, "kind": kind, "exe": exe, "args": resolved, "cwd": str(work),
             "script": str(script) if script else None,
-            "powershell": f"cd \"{work}\"; & \"{exe}\" {ps_args}".rstrip(), "notes": notes}
+            "powershell": f"cd \"{work}\"; & \"{exe}\" {ps_args}".rstrip(),
+            "terminal": f"cd {shlex.quote(str(work))} && {shlex.quote(exe)} {sh_args}".rstrip(), "notes": notes}
 
 
 # ---------------------------------------------------------------------------------------------- running

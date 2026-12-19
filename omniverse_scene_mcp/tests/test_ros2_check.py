@@ -30,3 +30,35 @@ def test_ros_scrubs_secrets_and_blocks_non_allowlisted_cli_commands():
         raise AssertionError('Publishing must be refused before spawning a process')
     assert not called
     assert isinstance(ros.setup_plan(), dict)
+
+
+def test_ros_linux_install_facts_from_setup_ros_env_sh():
+    import os
+    from pathlib import Path
+    if os.name == "nt":
+        return  # the Linux launcher facts only apply on Linux
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        (root / "setup_ros_env.sh").write_text(
+            'DEFAULT_ROS_DISTRO="jazzy"\nif [[ "$UBUNTU_VERSION" == "22.04" ]]; then\n    DEFAULT_ROS_DISTRO="humble"\n'
+            'elif [[ "$UBUNTU_VERSION" == "24.04" ]]; then\n    DEFAULT_ROS_DISTRO="jazzy"\nfi\n'
+            'export RMW_IMPLEMENTATION="rmw_fastrtps_cpp"\n')
+        lib = root / "exts" / "isaacsim.ros2.core" / "jazzy" / "lib"
+        lib.mkdir(parents=True)
+        (lib / "librmw_fastrtps_cpp.so").write_text("")
+        (root / "apps").mkdir()
+        (root / "apps" / "isaacsim.exp.full.kit").write_text(
+            '[settings."filter:platform"."windows-x86_64"]\nisaac.startup.ros_bridge_extension = ""\n'
+            '[settings."filter:platform"."linux-x86_64"]\nisaac.startup.ros_bridge_extension = "isaacsim.ros2.bridge"\n')
+        install = ros._install_check(root)
+        assert install["setup_ros_env"]["file"] == "setup_ros_env.sh"
+        assert install["setup_ros_env"]["distro_by_ubuntu"] == {"22.04": "humble", "24.04": "jazzy"}
+        assert install["setup_ros_env"]["default_rmw"] == "rmw_fastrtps_cpp"
+        assert install["bundled_rmw"] == {"jazzy": ["rmw_fastrtps_cpp"]}
+        kit = ros._scan_kit_files(root)[0]
+        assert kit["enables_bridge_on_linux"] and not kit["enables_bridge_on_windows"] and kit["enables_bridge_here"]
+        report = ros.environment_check(env={}, which=lambda name: None, workspace=folder, isaac_root=folder,
+                                       user_config=folder + "/missing.json")
+        assert report["ready"]["bridge_enabled_at_startup"] and report["platform"] == "linux-x86_64"
+        assert "ros-" in next(n["how"] for n in report["needs"] if n["code"] == "ros_cli_missing")
+    assert ros.scrub({"x": "ubuntu"}, env={"DESKTOP_SESSION": "ubuntu"}) == {"x": "ubuntu"}

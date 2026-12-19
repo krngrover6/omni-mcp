@@ -467,19 +467,28 @@ LAUNCH_PRESETS = {
 
 
 def isaac_launch(preset: str = "default", isaac: str | None = None) -> dict[str, Any]:
-    """The exact Windows launch line for a course preset (default, python_server, nurec). Prints only."""
+    """The exact launch line for a course preset (default, python_server, nurec) on this OS: isaac-sim.bat in
+    PowerShell on Windows, ./isaac-sim.sh in a terminal on Linux. Prints only."""
     if preset not in LAUNCH_PRESETS:
         return {"ok": False, "error": f"preset must be one of {sorted(LAUNCH_PRESETS)}"}
     from .isaac_course import isaac_root
 
     folder = Path(isaac) if isaac else isaac_root()
     flags, why = LAUNCH_PRESETS[preset]
-    bat = (Path(folder) / "isaac-sim.bat") if folder else Path("isaac-sim.bat")
-    line = " ".join([f'& "{bat}"', *flags])
-    return {"ok": True, "preset": preset, "powershell": line, "linux_course_line": " ".join(["./isaac-sim.sh", *flags]),
-            "flags": flags, "why": why, "isaac_found": bool(folder and bat.is_file()),
-            "note": "Prints only: nothing is started. The MCP bridge is not loaded by this line; "
-                    "start-isaacsim.ps1 -Version 6.2.0 starts Isaac WITH the bridge (add flags there if needed)."}
+    windows = os.name == "nt"
+    exe = (Path(folder) / ("isaac-sim.bat" if windows else "isaac-sim.sh")) if folder else \
+        Path("isaac-sim.bat" if windows else "./isaac-sim.sh")
+    command = " ".join([f'& "{exe}"' if windows else f'"{exe}"', *flags])
+    result = {"ok": True, "preset": preset, "command": command, "shell": "PowerShell" if windows else "bash",
+              "linux_course_line": " ".join(["./isaac-sim.sh", *flags]), "flags": flags, "why": why,
+              "isaac_found": bool(folder and exe.is_file()),
+              "note": "Prints only: nothing is started. The MCP bridge is not loaded by this line; " + (
+                  "start-isaacsim.ps1 -Version 6.2.0 starts Isaac WITH the bridge (add flags there if needed)."
+                  if windows else "./start-isaacsim.sh starts Isaac WITH the bridge and local assets (extra flags "
+                  "go at the end: ./start-isaacsim.sh " + " ".join(flags) + ").")}
+    if windows:
+        result["powershell"] = command
+    return result
 
 
 # ------------------------------------------------------------------------------------------------------- T18 (Kit)

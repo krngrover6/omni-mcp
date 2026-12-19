@@ -57,7 +57,8 @@ def test_setup_check_lists_missing_folder_lfs_pointer_and_blocked_lessons():
     rows = {r["item"]: r for r in result["checks"]}
     assert not result["ready_to_start"]
     fix = rows["Course folder ~/microduck"]["fix"]
-    assert rows["Course folder ~/microduck"]["status"] == "missing" and "robocopy" in fix and "-ItemType Junction" in fix
+    assert rows["Course folder ~/microduck"]["status"] == "missing"
+    assert ("robocopy" in fix and "-ItemType Junction" in fix) if os.name == "nt" else ("cp -r" in fix and "ln -s" in fix)
     assert str(tmp / "workspace" / "microduck") in fix  # the real folder goes INTO the workspace (moves with it)
     assert rows["Git LFS files"]["status"] == "missing" and "git lfs pull" in rows["Git LFS files"]["fix"]
     assert rows["Isaac Sim 6.2"]["status"] == "ok"
@@ -75,7 +76,11 @@ def test_course_folder_layout_junction_real_folder_and_broken_junction():
     workspace, home = tmp / "ws", tmp / "home_microduck"
     (workspace / "microduck").mkdir(parents=True)
     missing = course.course_folder_layout(home, workspace=workspace)["row"]
-    assert missing["status"] == "missing" and missing["fix"].startswith("New-Item") and "-ItemType Junction" in missing["fix"]
+    assert missing["status"] == "missing"
+    if os.name == "nt":
+        assert missing["fix"].startswith("New-Item") and "-ItemType Junction" in missing["fix"]
+    else:
+        assert missing["fix"].startswith("ln -s ")
     if os.name == "nt":
         made = subprocess.run(["cmd", "/c", "mklink", "/J", str(home), str(workspace / "microduck")],
                               capture_output=True, check=False)
@@ -90,7 +95,7 @@ def test_course_folder_layout_junction_real_folder_and_broken_junction():
     real = tmp / "real_home_folder"
     real.mkdir()
     outside = course.course_folder_layout(real, workspace=workspace)["row"]
-    assert outside["status"] == "warn" and "/MOVE" in outside["fix"]
+    assert outside["status"] == "warn" and ("/MOVE" if os.name == "nt" else "mv ") in outside["fix"]
 
 
 def test_course_commands_are_translated_for_windows():

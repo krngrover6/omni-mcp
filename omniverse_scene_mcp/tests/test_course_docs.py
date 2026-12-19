@@ -72,7 +72,7 @@ def test_search_finds_the_right_section():
 def test_page_windows_steps():
     with tempfile.TemporaryDirectory() as tmp:
         root = _clone(tmp)
-        r = cd.course_page_windows("sdg/02", course_root=str(root))
+        r = cd.course_page_windows("sdg/02", course_root=str(root), system="windows")
         assert r["ok"], r
         by = {s["course"].split("\n")[0]: s for s in r["steps"]}
         assert by["cd ~/isaacsim"]["status"] == "windows"
@@ -88,8 +88,29 @@ def test_page_windows_steps():
         assert by["./isaac-sim.sh"]["powershell"].startswith("isaac-sim.bat")
         assert not any("not a command" in s["course"] for s in r["steps"])        # html blocks are skipped
         assert r["counts"]["linux_only"] == 2 and "Linux side" in r["plain"]
-        whole = cd.course_page_windows(course_root=str(root))
+        whole = cd.course_page_windows(course_root=str(root), system="windows")
         assert whole["pages"][0]["linux_only"] == 2 and "need the Linux side" in whole["plain"]
+
+
+def test_page_linux_steps():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _clone(tmp)
+        r = cd.course_page_windows("sdg/02", course_root=str(root), system="linux")
+        assert r["ok"] and r["system"] == "linux", r
+        by = {s["course"].split("\n")[0]: s for s in r["steps"]}
+        assert by["cd ~/isaacsim"]["status"] == "as_is"
+        assert "same Linux PC" in by["export FASTDDS_BUILTIN_TRANSPORTS=SHM"]["note"]
+        assert by["bash sweep_sim.sh 0.25"]["status"] == "as_is"
+        assert by["./isaac-sim.sh"]["status"] == "as_is" and "start-isaacsim.sh" in by["./isaac-sim.sh"]["note"]
+        assert sum(r["counts"].values()) == len(r["steps"]) and "Linux PC" in r["plain"]
+        whole = cd.course_page_windows(course_root=str(root), system="linux")
+        assert whole["ok"] and whole["pages"] and "Linux PC" in whole["plain"]
+    nothing = lambda name: None  # noqa: E731  (a PC with nothing extra installed)
+    assert cd.linux_form("isaac-ros activate", which=nothing)["status"] == "needs_install"
+    assert "ros-jazzy" in cd.linux_form("ros2 topic list", which=nothing)["install"]
+    assert cd.linux_form("ros2 topic list", which=lambda n: "/opt/ros/jazzy/bin/ros2")["status"] == "as_is"
+    assert cd.linux_form("sudo apt install git-lfs", which=nothing)["status"] == "by_hand"
+    assert cd.linux_form("echo 'source x' >> ~/.bashrc", which=nothing)["status"] == "by_hand"
 
 
 def test_registered():

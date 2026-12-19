@@ -222,6 +222,8 @@ def watchdog_state(workspace: Path, startup_dir: str | Path | None = None) -> di
     status: 'not_installed', 'gave_up' (it stopped after too many crashes), 'restarting' (its last line says it is
     starting the router), or 'watching'. Reads only the shortcut's existence and the log's last lines.
     """
+    if startup_dir is None and os.name != "nt":
+        return _systemd_router_state()
     if startup_dir is None:
         appdata = os.environ.get("APPDATA", "")
         startup_dir = Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" if appdata else None
@@ -244,6 +246,39 @@ def watchdog_state(workspace: Path, startup_dir: str | Path | None = None) -> di
     else:
         status = "watching"
     return {"installed": installed, "status": status, "last_log_line": last[:200] or None}
+
+
+SYSTEMD_UNIT = "omniverse-router.service"
+
+
+def _systemd_router_state(run: Callable[..., Any] = subprocess.run, home: str | Path | None = None) -> dict[str, Any]:
+    """Linux: the router as a systemd USER service (~/.config/systemd/user/omniverse-router.service) is the watchdog:
+    enabled = starts at login, Restart=on-failure = restarts a crashed router within seconds. Read-only."""
+    unit = Path(home or Path.home()) / ".config" / "systemd" / "user" / SYSTEMD_UNIT
+    if not unit.is_file():
+        return {"installed": False, "status": "not_installed", "last_log_line": None, "kind": "systemd",
+                "plain": "No router service: a dead router stays down until you run ./start-isaac-mcp.sh."}
+    try:
+        done = run(["systemctl", "--user", "show", SYSTEMD_UNIT, "-p", "UnitFileState,ActiveState,SubState,NRestarts"],
+                   capture_output=True, text=True, timeout=10, check=False)
+        info = dict(line.split("=", 1) for line in (done.stdout or "").splitlines() if "=" in line)
+    except (OSError, subprocess.SubprocessError):
+        info = {}
+    enabled = info.get("UnitFileState") == "enabled"
+    active, sub = info.get("ActiveState", "unknown"), info.get("SubState", "")
+    restarts = info.get("NRestarts", "?")
+    line = f"systemd: {SYSTEMD_UNIT} {info.get('UnitFileState', '?')}, {active}/{sub}, restarts so far {restarts}"
+    if active == "failed":
+        status, plain = "gave_up", ("The router service failed and systemd stopped restarting it. See "
+                                    "isaacsim-study/router.stderr.log, then: systemctl --user restart omniverse-router.")
+    elif sub == "auto-restart" or active == "activating":
+        status, plain = "restarting", "The router service is restarting the router right now (systemd)."
+    else:
+        status = "watching"
+        plain = ("The router runs as a systemd user service" + (": it starts at login" if enabled else " (NOT enabled "
+                 "at login: systemctl --user enable omniverse-router)") + " and is restarted within seconds if it crashes.")
+    return {"installed": True, "status": status, "last_log_line": line, "kind": "systemd", "enabled": enabled,
+            "plain": plain}
 
 
 def _epoch(iso: Any) -> float | None:
@@ -311,9 +346,14 @@ def diagnose(
     if not owners:
         router.update(status="offline", plain="The router is not running, so no AI client can reach the scene tools.")
         if guard.get("status") in ("watching", "restarting"):
-            router["plain"] += " The watchdog is set up and restarts it within about a minute."
-            steps.append("Wait one minute (the watchdog restarts the router), then reconnect: /mcp in Claude Code. "
-                         f"Still down after 2 minutes? Run {START_ROUTER}.")
+            if guard.get("kind") == "systemd":
+                router["plain"] += " Its systemd service restarts it within seconds."
+                steps.append("Wait 10 seconds, then reconnect: /mcp in Claude Code. Still down? "
+                             "systemctl --user restart omniverse-router")
+            else:
+                router["plain"] += " The watchdog is set up and restarts it within about a minute."
+                steps.append("Wait one minute (the watchdog restarts the router), then reconnect: /mcp in Claude Code. "
+                             f"Still down after 2 minutes? Run {START_ROUTER}.")
         elif guard.get("status") == "gave_up":
             router["plain"] += " The watchdog gave up: the router crashed 4 times within an hour."
             steps.append("The router keeps crashing: open isaacsim-study/router.stderr.log (last lines) and ask Claude "
@@ -351,7 +391,9 @@ def diagnose(
                 router["status"] = "needs_restart" if router["status"] == "healthy" else router["status"]
                 router["plain"] += (f" Its code changed on disk at {_when(changed)}, after it started at "
                                     f"{_when(started)}, so new tools are not loaded yet.")
-                steps.append(f"Restart the router to load the new code: close process {owner}, then run {START_ROUTER}.")
+                steps.append("Restart the router to load the new code: systemctl --user restart omniverse-router"
+                             if guard.get("kind") == "systemd" else
+                             f"Restart the router to load the new code: close process {owner}, then run {START_ROUTER}.")
             if router["pid_record"] != "ok":
                 router["plain"] += " The router.pid record is out of date (the launcher refreshes it next time)."
     target = None
@@ -445,6 +487,7 @@ def diagnose(
         "gave_up": "The router watchdog stopped after 4 crashes in an hour; it starts again at your next login.",
         "not_installed": "No router watchdog: a dead router stays down until you start it.",
     }.get(str(guard.get("status")), "The router watchdog state is unknown.")
+    guard_plain = guard.get("plain") or guard_plain  # the Linux systemd service words it itself
     parts.append({"part": "watchdog", "status": guard.get("status"), "plain": guard_plain,
                   "last_log_line": guard.get("last_log_line")})
     parts.append({"part": "bowerbot", "port": BOWERBOT_PORT, "status": "running" if open_ports.get(BOWERBOT_PORT) else "optional",

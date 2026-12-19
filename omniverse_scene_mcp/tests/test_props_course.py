@@ -158,7 +158,7 @@ def test_contract_and_path_usage():
 
 def test_launch_and_drop_maths_and_registry():
     line = pc.isaac_launch("nurec")
-    assert "--/rtx/spg/enabled=true" in line["powershell"] and line["flags"][-2:] == ["--enable", "omni.rtx.spg"]
+    assert "--/rtx/spg/enabled=true" in line["command"] and line["flags"][-2:] == ["--enable", "omni.rtx.spg"]
     assert not pc.isaac_launch("vr")["ok"]
     track = [(0.0, 0.0, 0.26 - 0.01 * i, [1, 0, 0, 0]) for i in range(20)] + [(0.0, 0.0, 0.0615, [1, 0, 0, 0])] * 40
     summary = pc.drop_summary(track, 60.0, expected_rest_z=0.0615, mass=0.384, measured_mass_kg=0.384)

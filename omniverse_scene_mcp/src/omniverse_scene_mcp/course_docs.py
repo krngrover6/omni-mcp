@@ -8,10 +8,15 @@ course_page_windows(lesson): walks one course page step by step and says, for EV
 on Windows: runs as is / the Windows (PowerShell) form / the MCP tool that runs it (course_run) / Linux only (the
 ROS 2 + Isaac ROS side needs WSL2 Ubuntu or a container). With no lesson it maps the whole course: how many
 steps of each page run on Windows. Read-only, pure text: nothing is run.
+
+On Linux (the course's own OS) the same tool says, per step: runs as written / needs a program installed first
+(ros2, colcon, ffmpeg, hf...: checked on this PC) / do it by hand (API keys, sudo, shell start file).
 """
 from __future__ import annotations
 
+import os
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -260,6 +265,60 @@ def windows_form(cmd: str) -> dict:
             "fix": translated.get("fix", "")}
 
 
+# Programs a Linux course step may need that a fresh Ubuntu lacks, with how to get them (install = ask first).
+LINUX_NEEDS = {
+    "ros2": "ROS 2 Jazzy (Ubuntu 24.04: sudo apt install ros-jazzy-desktop after adding the ROS apt source; ask first)",
+    "colcon": "colcon (sudo apt install python3-colcon-common-extensions, comes with a ROS 2 setup; ask first)",
+    "rosdep": "rosdep (sudo apt install python3-rosdep; ask first)",
+    "isaac-ros": "the Isaac ROS 4.6 CLI + its Docker container (SIL 00 page sets it up; ask first)",
+    "ffmpeg": "ffmpeg (sudo apt install ffmpeg; ask first)",
+    "hf": "Hugging Face CLI (pip install huggingface_hub into a venv; downloads: ask first)",
+    "huggingface-cli": "pip install huggingface_hub into a venv",
+    "npx": "Node.js (sudo apt install nodejs npm; ask first)",
+    "uvx": "uv (pip install uv, or the astral.sh installer; ask first)",
+    "git-lfs": "git lfs (sudo apt install git-lfs; ask first)",
+    "nvidia-ctk": "NVIDIA Container Toolkit (for GPU Docker containers; ask first)",
+}
+BY_HAND = ("sudo", "apt", "apt-get", "usermod", "newgrp", "systemctl")
+
+
+def linux_form(cmd: str, which: Any = shutil.which) -> dict:
+    """How one course command is done on a Linux PC: as written, after installing something, or by hand."""
+    first = cmd.split("\n")[0]
+    parts = [p.split() for p in re.split(r"\s*(?:&&|;|\|)\s*", first) if p.split()]
+    progs = [p[0] for p in parts if not re.match(r"^\w+=", p[0])]
+    if first.startswith("(umask") or "api_key" in first.lower() or "API key" in first:
+        return {"status": "by_hand", "why": "this step stores YOUR NVIDIA API key: type it yourself (never paste it "
+                "into a chat)"}
+    if progs and progs[0] in BY_HAND:
+        return {"status": "by_hand", "terminal": first, "why": f"{progs[0]} changes the system (needs your password / "
+                "admin rights): run it yourself in a terminal after reading what it installs"}
+    if progs and progs[0] == "echo" and ".bashrc" in first:
+        return {"status": "by_hand", "terminal": first, "why": "adds a line to your shell start file ~/.bashrc: "
+                "fine to do, but run it once only (twice = the line twice)"}
+    for prog in progs:
+        name = "git-lfs" if prog == "git" and len(parts[0]) > 1 and parts[0][1] == "lfs" else prog
+        if name in LINUX_NEEDS and not which(name):
+            return {"status": "needs_install", "terminal": first, "why": f"{name} is not installed on this PC",
+                    "install": LINUX_NEEDS[name]}
+    note = ""
+    m = re.match(r"(?:export\s+)?(\w+)=(.*)$", first)
+    if m and m.group(1) == "FASTDDS_BUILTIN_TRANSPORTS" and m.group(2).strip('"') == "SHM":
+        note = "SHM (shared memory) works here: Isaac and the ROS nodes run on the same Linux PC."
+    if progs and (progs[0].endswith("python.sh") or progs[0].endswith("venv/bin/python") or progs[0] in ("python3", "python")):
+        translated = ic.course_command(first)
+        if translated.get("ok"):
+            return {"status": "as_is", "terminal": first, "mcp": f"course_run(command={first!r})",
+                    "note": "; ".join(translated.get("notes", []))}
+    if progs and progs[0] == "./isaac-sim.sh":
+        note = "in the Isaac Sim folder; ./start-isaacsim.sh (workspace) starts it WITH the MCP bridge + local assets"
+    return {"status": "as_is", "terminal": first, "note": note}
+
+
+LINUX_WORDS = {"as_is": "runs as written in a terminal", "needs_install": "install a program first",
+               "by_hand": "do it yourself (system change or your key)"}
+
+
 def _ps_path(text: str) -> str:
     return text.replace("~/", "$HOME/") if text.startswith("~/") else ("$HOME" if text == "~" else text)
 
@@ -268,11 +327,16 @@ STATUS_WORDS = {"windows": "runs as is on Windows", "windows_changed": "Windows 
                 "linux_only": "Linux side only (WSL2/container)", "unknown": "no Windows form known"}
 
 
-def course_page_windows(lesson: Any = None, course_root: Any = None, max_steps: int = 40) -> dict[str, Any]:
-    """Step-by-step Windows guide for one page, or (no lesson) a map of every page."""
+def course_page_windows(lesson: Any = None, course_root: Any = None, max_steps: int = 40,
+                        system: Any = None) -> dict[str, Any]:
+    """Step-by-step guide for one page's terminal steps on THIS computer (Windows: PowerShell forms; Linux: as
+    written / install first / by hand), or (no lesson) a map of every page. system='windows'|'linux' overrides."""
     clone = ic.course_clone(course_root)
     if not clone.is_dir():
         return {"ok": False, "error": f"Course clone not found at {clone}"}
+    system = str(system or ("windows" if os.name == "nt" else "linux")).lower()
+    if system == "linux":
+        return _course_page_linux(clone, lesson, max_steps)
     if not lesson:
         rows = []
         for key, path in _pages(clone):
@@ -307,3 +371,45 @@ def course_page_windows(lesson: Any = None, course_root: Any = None, max_steps: 
                + (f", {counts['unknown']} with no Windows form known" if counts["unknown"] else ""))
     return {"ok": True, "page": str(path.relative_to(clone)).replace("\\", "/"), "counts": counts,
             "steps": steps[:max_steps], "more_steps": max(0, len(steps) - max_steps), "plain": verdict}
+
+
+def _course_page_linux(clone: Path, lesson: Any, max_steps: int) -> dict[str, Any]:
+    """course_page_windows on a Linux PC: the course's own OS, so most steps run exactly as written."""
+    keys = tuple(LINUX_WORDS)
+    if not lesson:
+        rows = []
+        for key, path in _pages(clone):
+            counts = dict.fromkeys(keys, 0)
+            for block in _blocks(path):
+                for cmd in _commands(block["body"]):
+                    counts[linux_form(cmd)["status"]] += 1
+            if sum(counts.values()):
+                rows.append({"module": ic.MODULES.get(key, key), "page": path.stem, "commands": sum(counts.values()),
+                             **counts, "verdict": "as written" if counts["as_is"] == sum(counts.values()) else
+                             f"{counts['needs_install']} install first, {counts['by_hand']} by hand"})
+        needs = sorted({m for r in rows if r["needs_install"] for m in [r["module"]]})
+        full = [r for r in rows if r["as_is"] == r["commands"]]
+        return {"ok": True, "system": "linux", "pages": rows,
+                "plain": f"Linux PC: {len(rows)} pages have terminal steps; {len(full)} run fully as written"
+                         + (f"; the rest need a program installed first or a step by hand ({', '.join(needs)})"
+                            if needs else "")}
+    path = ic._find_page(clone, str(lesson))
+    if not path:
+        return {"ok": False, "error": f"No course page matches {lesson!r}",
+                "hint": "use e.g. 'sil/00', 'authoring/04', or call without lesson for the map"}
+    steps, counts, installs = [], dict.fromkeys(keys, 0), {}
+    for block in _blocks(path):
+        for cmd in _commands(block["body"]):
+            form = linux_form(cmd)
+            counts[form["status"]] += 1
+            if form.get("install"):
+                installs[form["why"].split(" ", 1)[0]] = form["install"]
+            steps.append({"line": block["line"], "section": block["heading"], "course": cmd[:300],
+                          "status": form["status"], "meaning": LINUX_WORDS[form["status"]],
+                          **{k: v for k, v in form.items() if k != "status" and v}, "check": block["check"]})
+    plain = ("Linux PC: every step runs as written in a terminal" if counts["as_is"] == sum(counts.values()) else
+             f"Linux PC: {counts['as_is']} step(s) as written, {counts['needs_install']} need a program first, "
+             f"{counts['by_hand']} by hand")
+    return {"ok": True, "system": "linux", "page": str(path.relative_to(clone)).replace("\\", "/"), "counts": counts,
+            "install_first": installs, "steps": steps[:max_steps], "more_steps": max(0, len(steps) - max_steps),
+            "plain": plain}

@@ -120,7 +120,11 @@ def _docker() -> list[dict[str, str]] | None:
     except Exception:  # noqa: BLE001
         return None
     if out.returncode != 0:
-        return [{"note": "Docker is installed but not running (start Docker Desktop to list the containers)."}]
+        if "permission denied" in (out.stderr or "").lower():
+            return [{"note": "Docker runs, but this process may not use it yet (permission denied): log out and back "
+                             "in once after joining the docker group (sudo usermod -aG docker $USER)."}]
+        return [{"note": "Docker is installed but not running (" + ("start Docker Desktop" if os.name == "nt" else
+                         "sudo systemctl start docker") + " to list the containers)."}]
     rows = []
     for line in out.stdout.splitlines():
         name, _, rest = line.partition("|")

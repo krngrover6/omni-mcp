@@ -1,4 +1,4 @@
-"""ROS 2 readiness checker for Isaac Sim 6.1 on Windows: verified facts, a read-only environment check, a graph check
+"""ROS 2 readiness checker for Isaac Sim (6.1 on Windows; 6.2 on the Linux PC, see LINUX_NOTES): verified facts, a read-only environment check, a graph check
 and text-only setup plans.
 
 Four public functions, all returning JSON-safe dicts:
@@ -53,8 +53,15 @@ __all__ = [
 
 # ------------------------------------------------------------------------------------------------ verified facts
 
+WINDOWS = os.name == "nt"
 ISAAC_DIR_NAME = "isaacsim-6.1.0"
 ISAAC_VERSION = "6.1.0-rc.26"
+# Linux PC (2026-12-19): Isaac Sim 6.2.0-rc.14 only. Facts below marked "Linux" were read from its install:
+# setup_ros_env.sh (ROS_DISTRO from the Ubuntu version: 22.04 humble, 24.04 jazzy; RMW_IMPLEMENTATION
+# rmw_fastrtps_cpp when unset), apps/isaacsim.exp.full.kit (bridge enabled at startup on linux-x86_64),
+# exts/isaacsim.ros2.core/<distro>/lib/librmw_*.so (fastrtps + cyclonedds, no zenoh).
+ISAAC_DIRS = ("isaacsim-6.1.0", "isaacsim-6.2.0") if WINDOWS else ("isaacsim-6.2.0", "isaacsim-6.1.0")
+PLATFORM_KEY = "windows-x86_64" if WINDOWS else "linux-x86_64"
 _EXT_DIR = "exts"
 BRIDGE_EXT = "isaacsim.ros2.bridge"
 
@@ -80,9 +87,9 @@ SOURCES: dict[str, str] = {
     "read_joint_state_docs": "exts/isaacsim.sensors.physics.nodes/ogn/docs/",
     "differential_docs": "exts/isaacsim.robot.wheeled_robots.nodes/ogn/docs/",
     "lidar_create": "exts/isaacsim.sensors.experimental.rtx/isaacsim/sensors/experimental/rtx/impl/lidar.py",
-    "setup_ros_env": "setup_ros_env.bat",
-    "launcher": "isaac-sim.bat",
-    "python_launcher": "python.bat",
+    "setup_ros_env": "setup_ros_env.bat" if WINDOWS else "setup_ros_env.sh",
+    "launcher": "isaac-sim.bat" if WINDOWS else "isaac-sim.sh",
+    "python_launcher": "python.bat" if WINDOWS else "python.sh",
     "full_kit": "apps/isaacsim.exp.full.kit",
     "startup_enable": "exts/isaacsim.app.setup/isaacsim/app/setup/startup.py",
     "autoload_key": "extscache/omni.kit.window.extensions-1.5.16+00c488ae/omni/kit/window/extensions/ext_controller.py",
@@ -107,8 +114,11 @@ EXTENSIONS: dict[str, dict[str, str]] = {
 }
 
 BUNDLED_DISTROS = ("humble", "jazzy")  # exts/isaacsim.ros2.core/<distro>/{lib,rclpy,share}
-BUNDLED_RMW = ("rmw_fastrtps_cpp", "rmw_cyclonedds_cpp", "rmw_zenoh_cpp")  # <distro>/lib/<name>.dll, both distros
-LAUNCHER_DEFAULTS = {"ROS_DISTRO": "jazzy", "RMW_IMPLEMENTATION": "rmw_zenoh_cpp"}  # setup_ros_env.bat
+# <distro>/lib/<name>.dll on Windows (all 3); lib<name>.so on Linux (no zenoh in the 6.2 Linux build)
+BUNDLED_RMW = ("rmw_fastrtps_cpp", "rmw_cyclonedds_cpp", "rmw_zenoh_cpp")
+LAUNCHER_DEFAULTS = ({"ROS_DISTRO": "jazzy", "RMW_IMPLEMENTATION": "rmw_zenoh_cpp"} if WINDOWS  # setup_ros_env.bat
+                     else {"ROS_DISTRO": "jazzy (Ubuntu 24.04; humble on 22.04)",
+                           "RMW_IMPLEMENTATION": "rmw_fastrtps_cpp"})  # setup_ros_env.sh
 
 BRIDGE_SETTINGS = {  # exts."isaacsim.ros2.bridge".* in isaacsim.ros2.core extension.toml / SETTINGS.md
     "ros_distro": "system_default",
@@ -135,6 +145,21 @@ WINDOWS_NOTES = [
     "are listed as deprecated/unsupported flows (skills/isaac-sim-ros-workspaces/SKILL.md).",
     "Some tests are excluded on Windows (configured SRTX sensor sets) and parts of the lidar generic model output "
     "plugin are 'not included in Windows' (exts/isaacsim.ros2.nodes/config/extension.toml).",
+    "ROS 2 publishers, subscribers and services are active only while the timeline plays (Press Play).",
+]
+
+LINUX_NOTES = [
+    "The bridge IS enabled at startup on Linux: apps/isaacsim.exp.full.kit sets isaac.startup.ros_bridge_extension = "
+    "\"isaacsim.ros2.bridge\" for linux-x86_64 (\"\" only on Windows).",
+    "isaac-sim.sh and python.sh source setup_ros_env.sh. When ROS_DISTRO is not set it picks the distro from the Ubuntu "
+    "version (22.04 humble, 24.04 jazzy), appends exts/isaacsim.ros2.core/<distro>/lib to LD_LIBRARY_PATH and sets "
+    "RMW_IMPLEMENTATION=rmw_fastrtps_cpp if that is not set.",
+    "Bundled ROS 2 libraries exist for humble and jazzy with rmw_fastrtps_cpp and rmw_cyclonedds_cpp (.so); the Linux "
+    "build has no zenoh RMW.",
+    "A real ROS 2 install on Ubuntu 24.04 is Jazzy from apt (ros-jazzy-desktop) - the course's ROS side runs natively, "
+    "no WSL2 needed. If you start Isaac from a shell where ROS is sourced, Isaac uses that install instead of its own "
+    "libraries (ROS_DISTRO is then set).",
+    "FastDDS shared memory (SHM) works when Isaac and the ROS nodes run on the same Linux PC.",
     "ROS 2 publishers, subscribers and services are active only while the timeline plays (Press Play).",
 ]
 
@@ -261,7 +286,11 @@ _RMW_RE = re.compile(r"^rmw_[a-z0-9_]{2,40}$")
 
 _REDACTED = "<redacted>"
 _SECRET_NAME_RE = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|SESSION)", re.IGNORECASE)
-_SAFE_SECRET_LOOKING = {"SESSIONNAME"}  # Windows sets SESSIONNAME=Console; harmless and too short to matter
+_SAFE_SECRET_LOOKING = {"SESSIONNAME",  # Windows sets SESSIONNAME=Console; harmless and too short to matter
+                        # Linux desktop session names (values like "ubuntu", "user", "wayland", "x11"): not secrets,
+                        # and redacting them blanked ordinary words such as "ubuntu" in the report
+                        "DESKTOP_SESSION", "GDMSESSION", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE",
+                        "XDG_SESSION_CLASS", "GNOME_SHELL_SESSION_MODE", "GNOME_DESKTOP_SESSION_ID"}
 
 
 def _env(env: Mapping[str, str] | None) -> Mapping[str, str]:
@@ -312,8 +341,18 @@ def workspace_root() -> Path:
     return Path(configured) if configured else Path(__file__).resolve().parents[3]
 
 
-def default_isaac_root() -> Path:
-    return workspace_root() / ISAAC_DIR_NAME
+def default_isaac_root(workspace: Path | None = None) -> Path:
+    """The Isaac Sim folder this PC uses: Windows prefers 6.1 (then 6.2), Linux 6.2 (then 6.1)."""
+    base = workspace or workspace_root()
+    for name in ISAAC_DIRS:
+        if (base / name).is_dir():
+            return base / name
+    return base / ISAAC_DIRS[0]
+
+
+def _isaac_version(root: Path) -> str:
+    text = _read_text(root / "VERSION")
+    return text.split("+", 1)[0].strip() if text else ISAAC_VERSION
 
 
 def _read_text(path: Path, limit: int = 2_000_000) -> str | None:
@@ -333,20 +372,23 @@ def _problem(severity: str, code: str, node: str | None, message: str, fix: str,
 
 
 def ros2_info(isaac_root: str | Path | None = None, *, check_disk: bool = True) -> dict[str, Any]:
-    """The verified ROS 2 facts for Isaac Sim 6.1 on Windows, with the source file of each. check_disk only tests that
-    the cited files exist (no file is changed)."""
+    """The verified ROS 2 facts for this PC's Isaac Sim (6.1 on Windows, 6.2 on Linux), with the source file of each.
+    check_disk only tests that the cited files exist (no file is changed)."""
     root = Path(isaac_root) if isaac_root else default_isaac_root()
     sources = {key: f"{root.as_posix()}/{rel}" for key, rel in SOURCES.items()}
     result: dict[str, Any] = {
         "ok": True,
-        "isaac_sim": ISAAC_VERSION,
+        "isaac_sim": _isaac_version(root),
+        "platform": PLATFORM_KEY,
         "isaac_root": root.as_posix(),
         "extensions": {name: dict(info) for name, info in EXTENSIONS.items()},
         "extension_to_enable": BRIDGE_EXT,
         "how_to_enable": [
             "GUI: Window > Extensions, search 'ROS 2 Bridge' (isaacsim.ros2.bridge), toggle it on; tick AUTOLOAD so it "
             "starts next time (saved in user.config.json under /persistent/app/exts/enabled).",
-            "Command line: isaac-sim.bat --enable isaacsim.ros2.bridge",
+            ("Command line: isaac-sim.bat --enable isaacsim.ros2.bridge" if WINDOWS else
+             "Linux: already on at startup (full .kit). Command line if needed: ./isaac-sim.sh --enable "
+             "isaacsim.ros2.bridge"),
             "A .kit file: add \"isaacsim.ros2.bridge\" = {} to [dependencies], or set isaac.startup.ros_bridge_extension "
             "= \"isaacsim.ros2.bridge\" (the full app sets it to \"\" on Windows).",
         ],
@@ -355,6 +397,8 @@ def ros2_info(isaac_root: str | Path | None = None, *, check_disk: bool = True) 
         "launcher_defaults_when_unset": dict(LAUNCHER_DEFAULTS),
         "fallback_without_launcher": {"windows": "humble", "linux": "humble on Ubuntu 22.04, jazzy on Ubuntu 24.04"},
         "officially_supported_distros": ["humble", "jazzy"],
+        "ros_side": ("ROS 2 Jazzy via the Pixi workspace (Windows)" if WINDOWS else "ROS 2 Jazzy from apt on Ubuntu "
+                     "24.04 (ros-jazzy-desktop; humble on 22.04): native, no WSL2"),
         "windows_ros_side": "ROS 2 Jazzy via the Pixi workspace (isaac-sim/IsaacSim-ros_workspaces); Windows Humble "
                             "and WSL2 are deprecated flows in Isaac's own workspace skill.",
         "environment_variables": {
@@ -382,14 +426,21 @@ def ros2_info(isaac_root: str | Path | None = None, *, check_disk: bool = True) 
                       "rtx_lidar, rtx_radar, joint_states, tf, odometry, generic_publisher)",
         "activation": "ROS 2 publishers, subscribers and services are active only while the simulation plays.",
         "windows_notes": list(WINDOWS_NOTES),
+        "linux_notes": list(LINUX_NOTES),
+        "this_pc_notes": list(WINDOWS_NOTES if WINDOWS else LINUX_NOTES),
         "general_ros_notes": list(GENERAL_ROS_NOTES),
         "sources": sources,
     }
     if check_disk:
-        missing = [key for key, rel in SOURCES.items() if not (root / rel).exists()]
+        missing = [key for key, rel in SOURCES.items() if not (root / rel).exists()
+                   and not (key == "autoload_key" and any(root.glob("extscache/omni.kit.window.extensions-*")))
+                   # 6.2 dropped ogn/nodes.json; the same node ids are in the .ogn files (all 35 checked 2026-12-19)
+                   and not (key == "node_ids" and any(root.glob("exts/isaacsim.ros2.nodes/**/*.ogn")))]
         result["sources_on_disk"] = {"checked": len(SOURCES), "missing": missing, "isaac_root_found": root.is_dir()}
         if not root.is_dir():
-            result["note"] = "Isaac Sim root not found here; the facts are what 6.1.0-rc.26 shipped when checked."
+            result["note"] = ("Isaac Sim root not found here; the facts are what 6.1.0-rc.26 shipped when checked."
+                              if WINDOWS else "Isaac Sim root not found here; the Linux facts are what 6.2.0-rc.14 "
+                              "shipped when checked.")
     return result
 
 
@@ -509,19 +560,27 @@ def _scan_kit_files(isaac_root: Path) -> list[dict[str, Any]]:
         windows_value = startup.get("windows-x86_64", startup.get("all"))
         on_windows = bool(windows_value == BRIDGE_EXT) or any(
             "filter:platform" not in sec or "windows" in sec for sec in dependency_sections)
+        linux_value = startup.get("linux-x86_64", startup.get("all"))
+        on_linux = bool(linux_value == BRIDGE_EXT) or any(
+            "filter:platform" not in sec or "linux" in sec for sec in dependency_sections)
         records.append({
             "file": path.as_posix(),
             "startup_ros_bridge_extension": startup,
             "bridge_dependency_sections": dependency_sections,
             "bridge_settings": settings,
             "enables_bridge_on_windows": on_windows,
+            "enables_bridge_on_linux": on_linux,
+            "enables_bridge_here": on_windows if WINDOWS else on_linux,
         })
     return records
 
 
-def _default_user_config(env: Mapping[str, str]) -> Path | None:
+def _default_user_config(env: Mapping[str, str], version: str = "6.1") -> Path | None:
+    if not WINDOWS:  # Kit keeps its per-user data in ~/.local/share/ov/data on Linux
+        base = str(env.get("XDG_DATA_HOME", "") or "").strip() or os.path.join(os.path.expanduser("~"), ".local", "share")
+        return Path(base) / "ov" / "data" / "Kit" / "Isaac-Sim Full" / version / "user.config.json"
     local = str(env.get("LOCALAPPDATA", "") or "").strip()
-    return Path(local) / "ov" / "data" / "Kit" / "Isaac-Sim Full" / "6.1" / "user.config.json" if local else None
+    return Path(local) / "ov" / "data" / "Kit" / "Isaac-Sim Full" / version / "user.config.json" if local else None
 
 
 def _autoload(config_path: Path | None) -> dict[str, Any]:
@@ -543,7 +602,7 @@ def _autoload(config_path: Path | None) -> dict[str, Any]:
 
 
 def _user_launcher(workspace: Path) -> dict[str, Any]:
-    path = workspace / "start-isaacsim.ps1"
+    path = workspace / ("start-isaacsim.ps1" if WINDOWS else "start-isaacsim.sh")
     text = _read_text(path)
     if text is None:
         return {"found": False, "path": path.as_posix()}
@@ -551,6 +610,7 @@ def _user_launcher(workspace: Path) -> dict[str, Any]:
         "found": True,
         "path": path.as_posix(),
         "uses_isaac_sim_bat": "isaac-sim.bat" in text,
+        "uses_isaac_launcher": ("isaac-sim.bat" if WINDOWS else "isaac-sim.sh") in text,
         "passes_no_ros_env": "--no-ros-env" in text,
         "enables_bridge": BRIDGE_EXT in text,
     }
@@ -558,13 +618,21 @@ def _user_launcher(workspace: Path) -> dict[str, Any]:
 
 def _isaac_python(isaac_root: Path) -> str | None:
     try:
-        for dll in sorted((isaac_root / "kit" / "python").glob("python3*.dll")):
-            match = re.match(r"python3(\d+)\.dll$", dll.name)
+        found = sorted((isaac_root / "kit" / "python").glob("python3*.dll")) + \
+            sorted((isaac_root / "kit" / "python" / "lib").glob("libpython3.*.so"))
+        for dll in found:
+            match = re.match(r"(?:lib)?python3\.?(\d+)\.(?:dll|so)$", dll.name)
             if match:
                 return f"3.{match.group(1)}"
     except OSError:
         return None
     return None
+
+
+def _ubuntu_version(path: str = "/etc/os-release") -> str | None:
+    text = _read_text(Path(path)) if not WINDOWS else None
+    match = re.search(r'^VERSION_ID="?([\d.]+)"?', text or "", re.MULTILINE)
+    return match.group(1) if match else None
 
 
 def _install_check(isaac_root: Path) -> dict[str, Any]:
@@ -576,13 +644,24 @@ def _install_check(isaac_root: Path) -> dict[str, Any]:
         extensions[name] = {"present": toml.is_file(), "version": version}
     core = ext_root / "isaacsim.ros2.core"
     distros = [d for d in BUNDLED_DISTROS if (core / d / "lib").is_dir()]
-    rmw = {d: sorted(n for n in BUNDLED_RMW if (core / d / "lib" / f"{n}.dll").is_file()) for d in distros}
-    setup_text = _read_text(isaac_root / "setup_ros_env.bat")
-    setup = {"present": setup_text is not None}
-    if setup_text:
+    rmw = {d: sorted(n for n in BUNDLED_RMW if (core / d / "lib" / f"{n}.dll").is_file()
+                     or (core / d / "lib" / f"lib{n}.so").is_file()) for d in distros}
+    windows_setup = (isaac_root / "setup_ros_env.bat").is_file() and (WINDOWS or not (isaac_root / "setup_ros_env.sh").is_file())
+    setup_text = _read_text(isaac_root / ("setup_ros_env.bat" if windows_setup else "setup_ros_env.sh"))
+    setup = {"present": setup_text is not None, "file": "setup_ros_env.bat" if windows_setup else "setup_ros_env.sh"}
+    if setup_text and windows_setup:
         for key, label in (("DEFAULT_ROS_DISTRO", "default_ros_distro"), ("DEFAULT_RMW_IMPLEMENTATION", "default_rmw")):
             match = re.search(rf"^set {key}=(\S+)", setup_text, re.MULTILINE)
             setup[label] = match.group(1) if match else None
+    elif setup_text:  # Linux: the distro follows the Ubuntu version, the RMW is a fixed default
+        by_ubuntu = dict(re.findall(r'"(\d\d\.\d\d)" \]\];?\s*then\s*DEFAULT_ROS_DISTRO="(\w+)"', setup_text))
+        fallback = re.search(r'^DEFAULT_ROS_DISTRO="(\w+)"', setup_text, re.MULTILINE)
+        ubuntu = _ubuntu_version()
+        setup["distro_by_ubuntu"] = by_ubuntu
+        setup["ubuntu"] = ubuntu
+        setup["default_ros_distro"] = by_ubuntu.get(ubuntu or "", fallback.group(1) if fallback else None)
+        rmw_default = re.search(r'export RMW_IMPLEMENTATION="(rmw_\w+)"', setup_text)
+        setup["default_rmw"] = rmw_default.group(1) if rmw_default else None
     return {
         "root": isaac_root.as_posix(),
         "found": isaac_root.is_dir(),
@@ -591,7 +670,8 @@ def _install_check(isaac_root: Path) -> dict[str, Any]:
         "bridge_present": extensions[BRIDGE_EXT]["present"],
         "bundled_distros": distros,
         "bundled_rmw": rmw,
-        "zenoh_router_bundled": any((core / d / "lib" / "rmw_zenohd.exe").is_file() for d in distros),
+        "zenoh_router_bundled": any((core / d / "lib" / name).is_file() for d in distros
+                                    for name in ("rmw_zenohd.exe", "rmw_zenohd")),
         "setup_ros_env": setup,
         "python": _isaac_python(isaac_root),
     }
@@ -606,7 +686,7 @@ def environment_check(*, env: Mapping[str, str] | None = None, which: Callable[[
     env = _env(env)
     which = shutil.which if which is None else which
     workspace_path = Path(workspace) if workspace else workspace_root()
-    root = Path(isaac_root) if isaac_root else workspace_path / ISAAC_DIR_NAME
+    root = Path(isaac_root) if isaac_root else default_isaac_root(workspace_path)
     cli_path = None
     for name in ("ros2",):
         found = which(name)
@@ -628,16 +708,18 @@ def environment_check(*, env: Mapping[str, str] | None = None, which: Callable[[
     pixi = which("pixi")
     install = _install_check(root)
     kit_files = _scan_kit_files(root) if install["found"] else []
-    config_path = Path(user_config) if user_config else _default_user_config(env)
+    config_path = Path(user_config) if user_config else _default_user_config(
+        env, ".".join(_isaac_version(root).split(".")[:2]) or "6.1")
     autoload = _autoload(config_path)
     launcher = _user_launcher(workspace_path)
 
-    launcher_sets_env = bool(launcher.get("uses_isaac_sim_bat")) and not launcher.get("passes_no_ros_env")
+    launcher_sets_env = bool(launcher.get("uses_isaac_launcher")) and not launcher.get("passes_no_ros_env")
     isaac_distro = distro["value"] or (install["setup_ros_env"].get("default_ros_distro") if launcher_sets_env
                                         else None) or ("humble" if not distro["set"] else None)
     isaac_rmw = rmw["value"] or (install["setup_ros_env"].get("default_rmw") if launcher_sets_env else None)
     prediction = {
-        "launcher": "isaac-sim.bat (via start-isaacsim.ps1)" if launcher_sets_env else "unknown launcher",
+        "launcher": (("isaac-sim.bat (via start-isaacsim.ps1)" if WINDOWS else "isaac-sim.sh (via start-isaacsim.sh)")
+                     if launcher_sets_env else "unknown launcher"),
         "ros_distro": isaac_distro,
         "rmw_implementation": isaac_rmw or "bundled default (not set by a launcher)",
         "uses_bundled_ros_libraries": not distro["set"],
@@ -647,8 +729,8 @@ def environment_check(*, env: Mapping[str, str] | None = None, which: Callable[[
     }
 
     enabled_in = []
-    if any(record["enables_bridge_on_windows"] for record in kit_files):
-        enabled_in += [record["file"] for record in kit_files if record["enables_bridge_on_windows"]]
+    if any(record["enables_bridge_here"] for record in kit_files):
+        enabled_in += [record["file"] for record in kit_files if record["enables_bridge_here"]]
     if autoload.get("bridge_autoload"):
         enabled_in.append(f"autoload list in {autoload['path']}")
     if launcher.get("enables_bridge"):
@@ -661,28 +743,36 @@ def environment_check(*, env: Mapping[str, str] | None = None, which: Callable[[
 
     if not install["found"]:
         need("error", "isaac_not_found", f"Isaac Sim was not found at {root.as_posix()}.",
-             "Pass isaac_root= with the folder that holds isaac-sim.bat.")
+             "Pass isaac_root= with the folder that holds " + SOURCES["launcher"] + ".")
     elif not install["bridge_present"]:
         need("error", "bridge_missing", "The isaacsim.ros2.bridge extension is not in this Isaac Sim install.",
-             "Use the full Isaac Sim 6.1 package; the bridge ships in exts/isaacsim.ros2.bridge.")
+             "Use the full Isaac Sim package; the bridge ships in exts/isaacsim.ros2.bridge.")
     if install["found"] and install["bridge_present"] and not enabled_in:
         need("action", "bridge_not_enabled",
-             "The ROS 2 Bridge is installed but not enabled at startup on Windows (the full .kit leaves it off).",
+             "The ROS 2 Bridge is installed but not enabled at startup" + (" on Windows (the full .kit leaves it off)."
+                                                                            if WINDOWS else "."),
              "In Isaac Sim: Window > Extensions > search 'ROS 2 Bridge' > toggle on (tick AUTOLOAD to keep it), or "
              "launch with --enable isaacsim.ros2.bridge. Needs your approval: it changes how Isaac starts.")
     if not cli_path:
         need("action", "ros_cli_missing",
              "No 'ros2' command on PATH, so you cannot list or echo topics from this shell yet.",
-             "Isaac Sim publishes without it. To verify topics on Windows, NVIDIA's route is a ROS 2 Jazzy Pixi "
-             "workspace (skills/isaac-sim-ros-workspaces: setup_pixi_workspace.ps1; needs MSVC Build Tools 2022). "
-             "This is a large install - only with your approval. Then run commands inside 'pixi shell'.")
+             ("Isaac Sim publishes without it. To verify topics on Windows, NVIDIA's route is a ROS 2 Jazzy Pixi "
+              "workspace (skills/isaac-sim-ros-workspaces: setup_pixi_workspace.ps1; needs MSVC Build Tools 2022). "
+              "This is a large install - only with your approval. Then run commands inside 'pixi shell'.") if WINDOWS
+             else ("Isaac Sim publishes without it. On Ubuntu " + (_ubuntu_version() or "24.04") + " install ROS 2 "
+                   + ("Humble" if _ubuntu_version() == "22.04" else "Jazzy") + " from apt (add the ROS 2 apt "
+                   "source, then sudo apt install ros-" + ("humble" if _ubuntu_version() == "22.04" else "jazzy")
+                   + "-desktop; ~3 GB, needs sudo - only with your approval), then 'source /opt/ros/<distro>/"
+                   "setup.bash' in each ROS terminal."))
     elif probe is not None and not probe.get("ok"):
         need("warning", "ros_cli_broken", "A 'ros2' command exists but 'ros2 --help' failed.",
-             "Open the shell where ROS 2 is set up (for Pixi: 'pixi shell' in the workspace) and try again.")
+             "Open the shell where ROS 2 is set up (" + ("for Pixi: 'pixi shell' in the workspace" if WINDOWS else
+                                                         "source /opt/ros/<distro>/setup.bash") + ") and try again.")
     if distro["set"] and distro["value"] and distro["value"] not in BUNDLED_DISTROS:
         need("warning", "distro_experimental", f"ROS_DISTRO={distro['value']} is not humble or jazzy.",
-             "Isaac Sim 6.1 treats other distros as experimental; use jazzy on Windows.")
-    if distro["value"] == "humble":
+             "Isaac Sim treats other distros as experimental; use " + ("jazzy on Windows." if WINDOWS else
+                                                                        "jazzy (Ubuntu 24.04) or humble (22.04)."))
+    if distro["value"] == "humble" and WINDOWS:
         need("warning", "humble_on_windows", "ROS_DISTRO=humble: Windows Humble is a deprecated flow for Isaac 6.1.",
              "Prefer jazzy (the launcher default) on Windows.")
     if distro["set"] and not ament["set"]:
@@ -691,9 +781,12 @@ def environment_check(*, env: Mapping[str, str] | None = None, which: Callable[[
              "will not use its bundled libraries.",
              "Unset ROS_DISTRO before starting Isaac Sim, or start it from a fully sourced ROS 2 shell.")
     if not distro["set"] and not launcher_sets_env:
-        need("info", "no_launcher_env", "ROS_DISTRO is not set and isaac-sim.bat is not confirmed as the launcher.",
+        need("info", "no_launcher_env", "ROS_DISTRO is not set and " + SOURCES["launcher"] + " is not confirmed as "
+             "the launcher.",
              "Start Isaac with isaac-sim.bat (or start-isaacsim.ps1) so setup_ros_env.bat picks jazzy; kit.exe alone "
-             "falls back to the bundled humble libraries.")
+             "falls back to the bundled humble libraries." if WINDOWS else
+             "Start Isaac with ./start-isaacsim.sh (or isaac-sim.sh) so setup_ros_env.sh picks the distro for your "
+             "Ubuntu; starting kit directly skips it.")
     effective_rmw = isaac_rmw if isinstance(isaac_rmw, str) and isaac_rmw.startswith("rmw_") else None
     if effective_rmw == "rmw_zenoh_cpp":
         need("info", "zenoh_router",
@@ -714,7 +807,8 @@ def environment_check(*, env: Mapping[str, str] | None = None, which: Callable[[
         "isaac_sim": install["python"],
         "ros_python_version_env": ros_python["value"],
         "note": "Isaac Sim's Python is 3.12: custom ROS message packages for Isaac's rclpy must be built for Python "
-                "3.12 (Jazzy Pixi on Windows uses its own Python environment).",
+                "3.12 " + ("(Jazzy Pixi on Windows uses its own Python environment)." if WINDOWS else
+                           "(Ubuntu 24.04's system Python is 3.12 too, so Jazzy packages match)."),
     }
     ready_isaac = bool(install["found"] and install["bridge_present"])
     ready_ros = bool(cli_path) and (probe is None or bool(probe.get("ok")))
@@ -734,6 +828,7 @@ def environment_check(*, env: Mapping[str, str] | None = None, which: Callable[[
         "ros_cli_path": cli_path,
         "ros_cli_probe": probe,
         "pixi_found": bool(pixi),
+        "platform": PLATFORM_KEY,
         "ros_distro": distro,
         "rmw_implementation": rmw,
         "ros_domain_id": domain,
@@ -1288,6 +1383,11 @@ _ROS_SHELL_STEPS = [
     "'ros2 run rmw_zenoh_cpp rmw_zenohd' in another ROS shell first, or set RMW_IMPLEMENTATION=rmw_fastrtps_cpp in "
     "BOTH shells before starting Isaac and the ROS tools.",
     "Use the same ROS_DOMAIN_ID on both sides (unset = 0).",
+] if WINDOWS else [
+    "Open a terminal and source ROS 2: source /opt/ros/jazzy/setup.bash (Ubuntu 24.04).",
+    "Isaac's launcher (setup_ros_env.sh) uses RMW_IMPLEMENTATION=rmw_fastrtps_cpp, the same as a default Jazzy "
+    "install: nothing to match unless you changed it in one of the two terminals.",
+    "Use the same ROS_DOMAIN_ID on both sides (unset = 0).",
 ]
 
 
@@ -1597,7 +1697,7 @@ def setup_plan(goal: str = "publish_joint_states", **params: Any) -> dict[str, A
         "steps": steps,
         "script": script,
         "script_language": "python",
-        "script_runs_in": "Isaac Sim 6.1 Script Editor (Kit) - not in the router",
+        "script_runs_in": f"Isaac Sim {'6.1' if WINDOWS else '6.2'} Script Editor (Kit) - not in the router",
         "alternative_python": built["alternative"],
         "menu": GOALS[key]["menu"],
         "nodes": [{"name": name, "type": type_id, "why": why} for name, type_id, why in built["nodes"]],

@@ -1760,6 +1760,10 @@ def _same_file(first: str, second: str) -> bool:
     # Accept 'file:/C:/...' style paths the same way the dry-run preview (service._layer_key) does.
     if second[:5].lower() == "file:":
         second = re.sub(r"^/+(?=[A-Za-z]:)", "", second[5:])
+        # POSIX: 'file:///tmp/x', 'file://localhost/tmp/x' and 'file://tmp/x' are all /tmp/x ('//tmp' would be a
+        # different path to os.path on Linux)
+        second = re.sub(r"^//localhost(?=/)", "", second)
+        second = re.sub(r"^/{2,}(?![A-Za-z]:)", "/", second)
     return os.path.normcase(os.path.abspath(first)) == os.path.normcase(os.path.abspath(second))
 
 

@@ -1162,6 +1162,8 @@ def _layer_key(path: str) -> str:
     text = path.strip()
     if text[:5].lower() == "file:":
         text = re.sub(r"^/+(?=[A-Za-z]:)", "", text[5:])
+        text = re.sub(r"^//localhost(?=/)", "", text)
+        text = re.sub(r"^/{2,}(?![A-Za-z]:)", "/", text)  # POSIX: file:///tmp/x == /tmp/x
     text = text.replace("\\", "/")
     return posixpath.normpath(text).lower() if text else ""
 

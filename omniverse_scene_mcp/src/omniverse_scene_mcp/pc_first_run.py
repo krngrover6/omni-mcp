@@ -35,6 +35,9 @@ def _port_open(port: int) -> bool:
         return False
 
 
+WINDOWS = os.name == "nt"
+
+
 def _row(item: str, status: str, detail: str, fix: str = "") -> dict[str, str]:
     row = {"item": item, "status": status, "detail": detail}
     if fix and status != "ok":
@@ -66,24 +69,31 @@ def pc_first_run(workspace: Any = None, old_root: Any = None) -> dict[str, Any]:
         rows.append(_row("USD (pxr) for the router", "ok", "importable"))
     except ImportError:
         rows.append(_row("USD (pxr) for the router", "missing", "pxr not importable",
-                         "Recreate the venv (bowerbot-venv) or pip install usd-core in the router's Python."))
-    isaac = root / "isaacsim-6.1.0"
-    rows.append(_row("Isaac Sim 6.1", "ok" if (isaac / "isaac-sim.bat").is_file() else "missing", str(isaac),
-                     "Install Isaac Sim 6.1 into that folder (same version as the laptop)."))
+                     "Recreate the venv (bowerbot-venv) or pip install usd-core in the router's Python." if WINDOWS else
+                     "python3 -m venv router-venv && router-venv/bin/pip install -e './omniverse_scene_mcp[usd]'"))
+    launcher = "isaac-sim.bat" if WINDOWS else "isaac-sim.sh"
+    if WINDOWS:  # the Linux PC uses Isaac 6.2 only (the 6.1 Windows build does not run there)
+        isaac = root / "isaacsim-6.1.0"
+        rows.append(_row("Isaac Sim 6.1", "ok" if (isaac / launcher).is_file() else "missing", str(isaac),
+                         "Install Isaac Sim 6.1 into that folder (same version as the laptop)."))
     isaac62 = root / "isaacsim-6.2.0"
-    rows.append(_row("Isaac Sim 6.2 (NVIDIA course, Isaac Lab 3.0)", "ok" if (isaac62 / "isaac-sim.bat").is_file()
+    rows.append(_row("Isaac Sim 6.2 (NVIDIA course, Isaac Lab 3.0)", "ok" if (isaac62 / launcher).is_file()
                      else "missing", str(isaac62),
                      "Unzip Isaac Sim 6.2.0 into that folder, then recreate the junctions IsaacLab/_isaac_sim and "
-                     "isaacsim-6.2.0/extension_examples (absolute paths) and run course_setup_check."))
+                     "isaacsim-6.2.0/extension_examples (absolute paths) and run course_setup_check." if WINDOWS else
+                     "Unzip the linux-x86_64 Isaac Sim 6.2.0 zip into that folder, run ./post_install.sh there, then "
+                     "ln -s ../isaacsim-6.2.0 IsaacLab/_isaac_sim and run course_setup_check."))
     if (root / "microduck").is_dir():  # NVIDIA course folder: real folder in the workspace, junction in the home folder
         from .isaac_course import course_folder_layout
 
         rows.append(course_folder_layout(workspace=root)["row"])
     kit = root / "kit-app-template"
-    built = any((kit / "_build").glob("windows-x86_64/release/*.bat")) if (kit / "_build").is_dir() else False
+    pattern = "windows-x86_64/release/*.bat" if WINDOWS else "linux-x86_64/release/*.kit.sh"
+    built = any((kit / "_build").glob(pattern)) if (kit / "_build").is_dir() else False
     rows.append(_row("USD Composer build", "ok" if built else ("warn" if kit.is_dir() else "missing"),
                      str(kit) + (" (built)" if built else " (not built)" if kit.is_dir() else ""),
-                     "Copy source/ + premake5.lua + repo.toml, then run build.bat in kit-app-template."))
+                     "Copy source/ + premake5.lua + repo.toml, then run build.bat in kit-app-template." if WINDOWS else
+                     "In kit-app-template: ./repo.sh build (downloads the Kit SDK + extensions)."))
     branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD")
     remote = _git(root, "remote", "get-url", "origin")
     rows.append(_row("git", "ok" if branch and remote else "missing",
@@ -92,9 +102,14 @@ def pc_first_run(workspace: Any = None, old_root: Any = None) -> dict[str, Any]:
     docker = _docker()
     if docker is None:
         rows.append(_row("Docker", "missing", "docker not installed",
-                         "Install Docker Desktop, then rebuild the 4 docs images (build-docker.bat)."))
+                         "Install Docker Desktop, then rebuild the 4 docs images (build-docker.bat)." if WINDOWS else
+                         "Install Docker Engine (sudo apt install the docker .debs), add yourself to the docker group, "
+                         "then docker load -i the docs images tar."))
     elif docker and "note" in docker[0]:
-        rows.append(_row("Docker", "warn", docker[0]["note"], "Start Docker Desktop."))
+        rows.append(_row("Docker", "warn", docker[0]["note"],
+                         "Start Docker Desktop." if WINDOWS else
+                         "Log out and back in (docker group)" if "permission" in docker[0]["note"] else
+                         "sudo systemctl start docker"))
     else:
         names = {d.get("container") for d in docker}
         missing = [c for c in DOC_CONTAINERS if c not in names]
@@ -104,9 +119,10 @@ def pc_first_run(workspace: Any = None, old_root: Any = None) -> dict[str, Any]:
     for port, name in PORTS.items():
         is_open = _port_open(port)
         status = "ok" if is_open else ("missing" if port == 9905 else "warn")
-        fix = ("Start the router: start-isaac-mcp.ps1" if port == 9905 else
+        fix = (("Start the router: start-isaac-mcp.ps1" if WINDOWS else
+                "Start the router: systemctl --user start omniverse-router (or ./start-isaac-mcp.sh)") if port == 9905 else
                "Open the app (the bridge starts with it)" if port in (9910, 9911) else
-               f"docker start {CONTAINER_FOR_PORT.get(port, name)} (Docker Desktop must run)")
+               f"docker start {CONTAINER_FOR_PORT.get(port, name)}" + (" (Docker Desktop must run)" if WINDOWS else ""))
         rows.append(_row(f"port {port} ({name})", status, "answering" if is_open else "closed", fix))
     mcp_json = root / ".mcp.json"
     registered = False
@@ -119,11 +135,21 @@ def pc_first_run(workspace: Any = None, old_root: Any = None) -> dict[str, Any]:
     rows.append(_row(".mcp.json", "ok" if registered else "missing",
                      "omniverse_router registered" if registered else "no omniverse_router entry",
                      "Copy .mcp.json from the laptop (it is not in git) and reconnect with /mcp."))
-    startup = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
-    watchdog = any("watchdog" in p.name.lower() for p in startup.glob("*.lnk")) if startup.is_dir() else False
-    rows.append(_row("router watchdog at login", "ok" if watchdog else "warn",
-                     "shortcut present" if watchdog else "no shortcut",
-                     "In PowerShell: omniverse_scene_mcp/tools/install_router_watchdog.ps1."))
+    if WINDOWS:
+        startup = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+        watchdog = any("watchdog" in p.name.lower() for p in startup.glob("*.lnk")) if startup.is_dir() else False
+        rows.append(_row("router watchdog at login", "ok" if watchdog else "warn",
+                         "shortcut present" if watchdog else "no shortcut",
+                         "In PowerShell: omniverse_scene_mcp/tools/install_router_watchdog.ps1."))
+    else:
+        from .doctor import _systemd_router_state
+
+        service = _systemd_router_state()
+        good = service["installed"] and service.get("enabled")
+        rows.append(_row("router service at login (systemd)", "ok" if good else "warn",
+                         service.get("last_log_line") or "no ~/.config/systemd/user/omniverse-router.service",
+                         "Create ~/.config/systemd/user/omniverse-router.service, then "
+                         "systemctl --user enable --now omniverse-router."))
     free_gb = shutil.disk_usage(root).free / 1e9
     rows.append(_row("free disk space", "ok" if free_gb >= MIN_FREE_GB else "warn", f"{free_gb:.0f} GB free",
                      f"Keep at least {MIN_FREE_GB} GB free (Isaac caches + shader caches grow)."))
