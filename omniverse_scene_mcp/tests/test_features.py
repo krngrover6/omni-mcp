@@ -222,3 +222,20 @@ def test_feature_tool_reaches_http_rpc_and_journal_without_a_live_app():
             assert any(c['method'] == 'feature_call' for c in sent)
             history = call('scene_journal')
             assert history['ok'] and 'sensor_add_camera' in json.dumps(history)
+
+
+def test_live_timeout_on_a_read_only_stage_tool_suggests_scene_file():
+    """Seen live 2026-12-19: gpu_calibrate on a 30,702-prim scene timed out; scene_file= made it work."""
+    from types import SimpleNamespace
+
+    class _App:
+        def tool(self, name):
+            return lambda fn: fn
+
+    def _slow_rpc(method, params, timeout=None):
+        raise TimeoutError("timed out")
+
+    router = SimpleNamespace(_scene=SimpleNamespace(_bridge=SimpleNamespace(_rpc=_slow_rpc)))
+    tools = features.register(_App(), router, lambda *a, **k: {"ok": True})
+    result = tools["scene_gpu_budget"]()
+    assert result["ok"] is False and result["timed_out"] and "scene_file=" in result["error"]

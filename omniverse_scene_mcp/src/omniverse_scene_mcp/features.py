@@ -387,6 +387,15 @@ def register(app: Any, router: Any, file_mode: Any) -> dict[str, Any]:
                     return rpc("feature_call", {"tool": name, "arguments": arguments})
                 except ValueError as exc:
                     return {"ok": False, "error": str(exc), "needs_bridge_update": True, "written": False}
+                except TimeoutError:
+                    # Seen live 2026-12-19: gpu_calibrate on the 30,702-prim Factory timed out twice in Composer;
+                    # the same call with scene_file=<the open file> ran in the router (no 15 s limit) and worked.
+                    if spec.mutates or spec.location != "stage":
+                        raise
+                    return {"ok": False, "timed_out": True, "written": False,
+                            "error": f"{name} took longer than the live bridge waits (big scene). Call it again with "
+                                     "scene_file=<the open scene's saved file>: it then runs in the router on the "
+                                     "saved file, with no time limit (unsaved edits are not included)."}
             return {"ok": False, "unsupported": True, "needs_bridge_update": True,
                     "message": "This operation needs the updated live bridge or an explicit scene_file for reading.", "written": False}
 
