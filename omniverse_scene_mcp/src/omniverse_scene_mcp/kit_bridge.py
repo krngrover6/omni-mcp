@@ -929,8 +929,8 @@ class LiveKitSceneBridge:
         facing: str | None = None,
         dry_run: bool = True,
     ) -> dict[str, Any]:
-        """Stack prims in rows (bottom row first, default 4 3 2 1); dry run by default."""
-        wanted_rows = (4, 3, 2, 1) if rows is None else rows
+        """Stack prims in rows (bottom row first, default: a pyramid that fits the count); dry run by default."""
+        wanted_rows = rows
         return self._layout(
             "layout_stack", ("Stack", " in rows"), paths, dry_run,
             lambda layout, stage: layout.stack_rows(

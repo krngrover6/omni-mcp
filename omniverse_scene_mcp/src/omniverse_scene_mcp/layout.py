@@ -113,7 +113,7 @@ def stack_rows(
     stage: Any,
     paths: Any,
     *,
-    rows: Any = (4, 3, 2, 1),
+    rows: Any = None,
     anchor: Any = None,
     gap: float = 0.0,
     facing: str | None = None,
@@ -121,7 +121,8 @@ def stack_rows(
 ) -> dict[str, Any]:
     """Stack prims in rows (bottom row first), one deep, as a wall or pyramid whose front faces `facing`.
 
-    rows gives how many prims go in each row from the bottom up; their sum must equal the number of paths, which
+    rows gives how many prims go in each row from the bottom up (None: a pyramid that fits, e.g. 10 -> 4 3 2 1,
+    3 -> 2 1); their sum must equal the number of paths, which
     fill the rows in order, left to right as seen from the front. Each row is centered on the anchor and rests on
     the tallest prim of the row below; gap is the horizontal space between neighbors. anchor is a world (x, y, z)
     point (the bottom center of the stack), a prim path (the stack stands on top of that prim's bounding box,
@@ -131,7 +132,7 @@ def stack_rows(
 
     def plan(ctx: _Ctx, warnings: list[str]) -> dict[str, Any]:
         items = _collect(ctx, paths, warnings)
-        counts = _rows(rows, len(items))
+        counts = _rows(default_rows(len(items)) if rows is None else rows, len(items))
         space = _number(gap, "gap", minimum=0.0)
         f, f_sign = _facing(facing, ctx.up)
         u = ctx.up
@@ -751,6 +752,25 @@ def _warn_rotated_surface(ctx: _Ctx, path: str, warnings: list[str]) -> None:
 
 def _footprints_overlap(low: list[float], high: list[float], other_low: list[float], other_high: list[float], up: int) -> bool:
     return all(low[i] <= other_high[i] and other_low[i] <= high[i] for i in range(3) if i != up)
+
+
+def default_rows(count: int) -> list[int]:
+    """A pyramid for any number of prims, bottom row first: 10 -> [4, 3, 2, 1], 3 -> [2, 1], 5 -> [3, 2].
+    Seen live 2026-12-19: the fixed default [4, 3, 2, 1] refused every stack that was not exactly 10 prims."""
+    if count < 1:
+        return [max(count, 0)]
+    width = 1
+    while width * (width + 1) // 2 < count:
+        width += 1
+    rows = list(range(width, 0, -1))
+    extra = sum(rows) - count
+    while extra > 0:  # take the surplus off the top rows
+        take = min(extra, rows[-1] - (0 if len(rows) > 1 else 1))
+        rows[-1] -= take
+        extra -= take
+        if rows[-1] == 0:
+            rows.pop()
+    return rows
 
 
 def _rows(value: Any, count: int) -> list[int]:

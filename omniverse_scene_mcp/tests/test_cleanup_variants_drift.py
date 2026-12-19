@@ -128,3 +128,23 @@ def test_typed_converts_lists_to_the_attribute_type():
     assert physics_drift._typed(vec, [0, 0, 0.5]) == Gf.Vec3f(0, 0, 0.5)
     mass = prim.CreateAttribute("m", Sdf.ValueTypeNames.Float)
     assert physics_drift._typed(mass, 1500) == 1500.0
+
+
+def test_variant_preview_restore_prunes_the_empty_session_overs_it_made():
+    """Seen live 2026-12-19: preview + restore left empty `over`s in the session layer, so scene_create refused
+    the path ('Prim already exists') after the prim was deleted. Only empty overs go; one with content stays."""
+    from omniverse_scene_mcp.variant_tour import _prune_empty_overs
+
+    stage = Usd.Stage.CreateInMemory()
+    UsdGeom.Xform.Define(stage, "/World/Kept")
+    cube = UsdGeom.Cube.Define(stage, "/World/Test/A").GetPrim()
+    vset = cube.GetVariantSets().AddVariantSet("paint")
+    vset.AddVariant("red"), vset.AddVariant("blue")
+    session = stage.GetSessionLayer()
+    with Usd.EditContext(stage, session):
+        vset.SetVariantSelection("blue")
+        stage.OverridePrim("/World/Kept").CreateAttribute("note", Sdf.ValueTypeNames.String).Set("x")
+    del session.GetPrimAtPath("/World/Test/A").variantSelections["paint"]
+    removed = _prune_empty_overs(session, Sdf.Path("/World/Test/A"))
+    assert removed == ["/World/Test/A", "/World/Test"]
+    assert session.GetPrimAtPath("/World/Test") is None and session.GetPrimAtPath("/World/Kept") is not None

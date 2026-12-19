@@ -395,7 +395,7 @@ def test_stack_rows_default_anchor_keeps_combined_center_and_lowest_bottom():
 def test_stack_rows_refusals():
     stage = _stage()
     paths = _boxes(stage, 3)
-    _refused(layout.stack_rows(stage, paths), "hold 10", "3 path")
+    _refused(layout.stack_rows(stage, paths, rows=[4, 3, 2, 1]), "hold 10", "3 path")
     _refused(layout.stack_rows(stage, paths, rows=[2, 0, 1]), "whole number")
     _refused(layout.stack_rows(stage, paths, rows=[2.0, 1]), "whole number")
     _refused(layout.stack_rows(stage, paths, rows="3"), "list of whole numbers")
@@ -657,3 +657,13 @@ def test_preview_is_short_table_and_truncates():
     assert len(lines) == 1 + layout.MAX_PREVIEW_ROWS + 1 and lines[-1] == "... and 5 more"
     _refused(layout.snap_to_surface(stage, ["/World/B0"] * 2), "twice")
     _refused(layout.snap_to_surface(stage, [f"/World/X{i}" for i in range(layout.MAX_PRIMS + 1)]), "at most")
+
+
+def test_stack_default_rows_fit_any_count():
+    """Seen live 2026-12-19: the fixed default [4, 3, 2, 1] refused stacking 3 boxes."""
+    from omniverse_scene_mcp.layout import default_rows
+
+    assert default_rows(10) == [4, 3, 2, 1] and default_rows(3) == [2, 1] and default_rows(1) == [1]
+    for count in range(1, 40):
+        rows = default_rows(count)
+        assert sum(rows) == count and all(r >= 1 for r in rows) and rows == sorted(rows, reverse=True)

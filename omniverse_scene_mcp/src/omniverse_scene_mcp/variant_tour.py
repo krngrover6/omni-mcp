@@ -129,4 +129,30 @@ def variant_preview_restore(token: Any) -> dict[str, Any]:
             spec.variantSelections[set_name] = old
         elif set_name in spec.variantSelections:
             del spec.variantSelections[set_name]
-    return {"ok": True}
+    removed = _prune_empty_overs(session, Sdf.Path(prim_path)) if not existed else []
+    return {"ok": True, **({"removed_empty_overs": removed} if removed else {})}
+
+
+def _prune_empty_overs(layer: Any, path: Any) -> list[str]:
+    """Remove the empty `over` specs that SetVariantSelection created in the session layer (the prim and the parents
+    it needed), deepest first, stopping at the first spec that holds anything. Seen live 2026-12-19: the empty
+    `over "A"` left behind made scene_create refuse the path ('Prim already exists') after the prim was deleted."""
+    from pxr import Sdf
+
+    removed = []
+    while path and path != Sdf.Path.absoluteRootPath:
+        spec = layer.GetPrimAtPath(path)
+        if spec is None:
+            path = path.GetParentPath()
+            continue
+        empty = (spec.specifier == Sdf.SpecifierOver and not spec.typeName and not spec.properties
+                 and not spec.nameChildren and set(spec.ListInfoKeys()) <= {"specifier"})
+        if not empty:
+            break
+        edit = Sdf.BatchNamespaceEdit()
+        edit.Add(path, Sdf.Path.emptyPath)
+        if not layer.Apply(edit):
+            break
+        removed.append(str(path))
+        path = path.GetParentPath()
+    return removed

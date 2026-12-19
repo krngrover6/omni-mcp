@@ -3480,8 +3480,8 @@ def build_server(host: str | None = None, port: int | None = None) -> FastMCP:
         facing: str | None = None,
         dry_run: Any = True,
     ) -> dict:
-        """DRY RUN BY DEFAULT: plan stacking prims in rows like a pyramid or wall (rows bottom first; default
-        [4, 3, 2, 1] for 10 boxes; the counts must add up to the number of paths), each row resting on the one below,
+        """DRY RUN BY DEFAULT: plan stacking prims in rows like a pyramid or wall (rows bottom first; default:
+        a pyramid that fits, e.g. [4, 3, 2, 1] for 10 boxes or [2, 1] for 3; the counts must add up to the number of paths), each row resting on the one below,
         and show the preview to the user first. anchor: an [x, y, z] point (bottom center), a prim path to stand on,
         or None (where the prims are now); gap: space between neighbors; facing: e.g. '-Y'. dry_run=False changes
         the user's open scene (not saved; scene_undo_last can undo it)."""

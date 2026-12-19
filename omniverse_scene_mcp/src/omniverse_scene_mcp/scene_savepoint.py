@@ -187,10 +187,31 @@ def scene_savepoint_restore(stage: Any, savepoint: Any = None, dry_run: Any = Tr
                        "plain": f"Would put back {len(plan)} layer(s): " + ", ".join(
                            f"{r['file']} (+{r['lines_back']}/-{r['lines_dropped']} lines)" for r in rows) +
                        ". Call again with dry_run=False to apply (in memory, not saved)."}
-    with Sdf.ChangeBlock():
+    notes: list[str] = []
+    try:
+        with Sdf.ChangeBlock():
+            for item in plan:
+                item["layer"].ImportFromString(item["text"])
+    except Exception as exc:  # noqa: BLE001 - checked below, layer by layer
+        # Seen live 2026-12-19 (Composer, Kit 110 / USD 25.11): after a turntable + before/after run, closing the
+        # change block raised "Detected usd threading violation ... (serial=..., lastSerial=...)" although every
+        # layer HAD been put back: Kit's own listeners wrote while USD was still sending the change notices. So
+        # check the result instead of trusting the exception; retry a layer that really did not come back.
+        notes.append(f"USD reported while Kit reacted to the restore: {str(exc).strip().splitlines()[0][:200]}")
         for item in plan:
-            item["layer"].ImportFromString(item["text"])
-    return base | {"dry_run": False, "written": True, "saved_to_disk": False,
+            if item["layer"].ExportToString() != item["text"]:
+                try:
+                    item["layer"].ImportFromString(item["text"])
+                except Exception as again:  # noqa: BLE001
+                    notes.append(f"{item['row']['file']}: retry raised {type(again).__name__}")
+        wrong = [item["row"]["file"] for item in plan if item["layer"].ExportToString() != item["text"]]
+        if wrong:
+            return base | {"ok": False, "dry_run": False, "written": True, "saved_to_disk": False, "notes": notes,
+                           "not_restored": wrong,
+                           "error": "These layers still differ from the savepoint after a retry: " + ", ".join(wrong)
+                                    + ". Do not save; call scene_savepoint_restore again or reopen the file."}
+        notes.append("Checked afterwards: every layer now matches the savepoint exactly.")
+    return base | {"dry_run": False, "written": True, "saved_to_disk": False, **({"notes": notes} if notes else {}),
                    "plain": f"Restored {len(plan)} layer(s) in memory. Look at the scene; save (Ctrl+S) only if it "
                             "is right." + (f" Not touched (changed outside the savepoint): {', '.join(outside)}."
                                            if outside else "")}

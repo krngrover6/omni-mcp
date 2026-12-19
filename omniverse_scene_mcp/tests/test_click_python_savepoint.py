@@ -173,6 +173,37 @@ def test_savepoint_restore_previews_then_puts_layers_back():
         os.environ.pop(scene_savepoint.SAVEPOINT_ENV, None)
 
 
+def test_savepoint_restore_checks_layers_when_usd_raises_after_the_import():
+    """Seen live in Composer: closing the change block raised a 'usd threading violation' although the layers were
+    back. The restore must check the layers, not report a failure; a layer that really did not come back is retried."""
+    _require_pxr()
+    from pxr import Sdf
+
+    class _RaisingBlock:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            raise RuntimeError("Detected usd threading violation. Concurrent changes to layer(s) (serial=2, lastSerial=3).")
+
+    folder = Path(tempfile.mkdtemp())
+    os.environ[scene_savepoint.SAVEPOINT_ENV] = str(folder / "savepoints")
+    real_block = Sdf.ChangeBlock
+    try:
+        stage = _stage(folder)
+        before = stage.GetRootLayer().ExportToString()
+        scene_savepoint.scene_savepoint(stage, name="sp")
+        stage.DefinePrim("/World/Extra", "Cube")
+        Sdf.ChangeBlock = _RaisingBlock
+        done = scene_savepoint.scene_savepoint_restore(stage, dry_run=False)
+        assert done["ok"] and done["written"], done
+        assert any("threading violation" in n for n in done["notes"]) and "matches the savepoint" in done["notes"][-1]
+        assert stage.GetRootLayer().ExportToString() == before
+    finally:
+        Sdf.ChangeBlock = real_block
+        os.environ.pop(scene_savepoint.SAVEPOINT_ENV, None)
+
+
 def test_registered():
     assert features.FEATURES["scene_savepoint_restore"].mutates
     assert not features.FEATURES["scene_savepoint"].mutates and not features.FEATURES["click_python"].mutates

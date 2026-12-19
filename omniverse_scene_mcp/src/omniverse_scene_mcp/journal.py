@@ -725,7 +725,7 @@ def _layout_phrase(action: str, prims: list[Any], details: Mapping[str, Any]) ->
         return f"snapped {group} onto {fmt(surface) if surface is not None else 'the floor'}"
     if action == "stack":
         rows = details.get("rows")
-        shape = ", ".join(fmt(row) for row in rows) if isinstance(rows, (list, tuple)) else "4, 3, 2, 1"
+        shape = ", ".join(fmt(row) for row in rows) if isinstance(rows, (list, tuple)) else "a pyramid"
         return f"stacked {group} in rows of {shape}"
     if action == "distribute":
         return f"spread {group} evenly along {fmt(details.get('surface_path'))}"
