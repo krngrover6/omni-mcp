@@ -31,6 +31,7 @@ Imports only the standard library and pxr (optional: readiness_check needs it, t
 from __future__ import annotations
 
 import math
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -1307,7 +1308,7 @@ run_coroutine(pick_and_place())
 
 
 def _python_bat() -> str:
-    return str(Path(default_workspace_root()) / ISAAC_FOLDER / "python.bat")
+    return str(Path(default_workspace_root()) / ISAAC_FOLDER / ("python.bat" if os.name == "nt" else "python.sh"))
 
 
 def _how_to_run(mode: str) -> list[str]:

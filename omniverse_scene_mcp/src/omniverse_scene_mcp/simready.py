@@ -24,7 +24,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .isaac_course import course_run, isaac_root, microduck_root
+from .isaac_course import course_run, isaac_python, isaac_root, isaac_usd_env, microduck_root
 
 try:
     from pxr import Gf, Usd, UsdGeom, UsdPhysics
@@ -76,11 +76,10 @@ def simready_validate(file: str, profile: str = "robot", version: Any = None, fa
     if root is None or not (root / "exts" / "isaacsim.asset.validation").is_dir():
         return {"ok": False, "error": "No Isaac Sim 6.2+ with isaacsim.asset.validation found next to the workspace."}
     runner = Path(__file__).with_name("simready_runner.py").resolve()
-    args = [str(root / "python.bat"), str(runner), root.as_posix(), path.as_posix(), _profile_id(profile)]
+    args = [str(isaac_python(root)), str(runner), root.as_posix(), path.as_posix(), _profile_id(profile)]
     if version:
         args.append(str(version))
-    env = dict(os.environ)
-    env.pop("PYTHONPATH", None)  # python.bat sets Isaac's own
+    env = isaac_usd_env(root, os.environ)  # Isaac's own Python + Isaac's own USD
     try:
         done = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
                               timeout=float(timeout_s), env=env, stdin=subprocess.DEVNULL,

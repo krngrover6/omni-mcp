@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from typing import Any
 
 try:
@@ -89,7 +90,8 @@ def composer_file_info(stage: Any) -> dict[str, Any]:
             "authoring_layer": auth, "muted": muted, "locked": locked,
             "plain": "Composer remembers which layer had the pen (authoring layer), and which layers had the eye "
                      "closed (muted) or were locked, so they come back that way when you reopen."}
-        if auth and os.path.isabs(str(auth)):
+        # a Windows drive path (C:/...) saved on the laptop is a full path too, also when read on Linux
+        if auth and (os.path.isabs(str(auth)) or re.match(r"^[A-Za-z]:[\\/]", str(auth))):
             if not os.path.exists(str(auth)):
                 findings.append(f"The saved authoring layer {auth} does not exist on this PC: Composer will put "
                                 "the pen on the root layer instead.")

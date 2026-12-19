@@ -222,7 +222,8 @@ class _Names:
         patterns = []
         for directory in dict.fromkeys((tmp, os.path.realpath(tmp))):
             pieces = [p for p in re.split(r"[\\/]+", directory) if p]
-            patterns.append(r"[\\/]".join(re.escape(p) for p in pieces) + r"[\\/]")
+            # leading [\\/]? = the root "/" of a Linux path (a Windows path starts with its drive letter)
+            patterns.append(r"[\\/]?" + r"[\\/]".join(re.escape(p) for p in pieces) + r"[\\/]")
         self._pattern = re.compile("|".join(patterns), re.IGNORECASE)
         self.session_id = ""
         self.root_id = ""

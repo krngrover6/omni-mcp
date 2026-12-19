@@ -99,10 +99,10 @@ def test_course_commands_are_translated_for_windows():
     home = os.path.expanduser("~").replace("\\", "/")
     plan = course.course_command("./python.sh ~/microduck/robot-import/scripts/build_my_microduck.py \\\n  --x 1",
                                  microduck=str(duck), isaac=str(isaac))
-    assert plan["ok"] and plan["kind"] == "isaac" and plan["exe"].endswith("python.bat")
+    assert plan["ok"] and plan["kind"] == "isaac" and plan["exe"].endswith("python.bat" if os.name == "nt" else "python.sh")
     assert plan["args"] == [home + "/microduck/robot-import/scripts/build_my_microduck.py", "--x", "1"]
     venv = course.course_command("venv/bin/python scripts/stats.py datasets/seeded_500", microduck=str(duck), isaac=str(isaac))
-    assert venv["kind"] == "venv" and venv["exe"].endswith(os.path.join("venv", "Scripts", "python.exe"))
+    assert venv["kind"] == "venv" and venv["exe"].endswith(os.path.join("venv", "Scripts", "python.exe") if os.name == "nt" else "venv/bin/python")
     assert Path(venv["cwd"]) == duck / "synthetic-data"
     assert course.course_command("python3 -m venv venv")["kind"] == "setup"
     assert course.course_command("~/microduck/sil/sweep_sim.sh 0.25")["kind"] == "bash"

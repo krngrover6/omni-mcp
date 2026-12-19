@@ -103,6 +103,30 @@ def isaac_root(root: Any = None) -> Path | None:
     return max(found)[1] if found else None
 
 
+def isaac_python(root: Any) -> Path:
+    """Isaac Sim's own Python launcher in `root`: python.bat on Windows, python.sh on Linux/macOS."""
+    return Path(root) / ("python.bat" if os.name == "nt" else "python.sh")
+
+
+def venv_python(venv: Any) -> Path:
+    """The Python of a venv folder: Scripts/python.exe on Windows, bin/python elsewhere."""
+    return Path(venv) / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def isaac_usd_env(root: Any, env: dict[str, str]) -> dict[str, str]:
+    """`env` for running Isaac's python launcher WITHOUT Kit but with USD (pxr). Windows: python.bat finds pxr
+    itself, so only PYTHONPATH is dropped. Linux: python.sh does not put USD on its paths, so Isaac's own
+    omni.usd.libs goes on PYTHONPATH (python.sh appends to it) and its bin/ on LD_LIBRARY_PATH."""
+    env = dict(env)
+    env.pop("PYTHONPATH", None)
+    if os.name != "nt":
+        libs = sorted(Path(root).glob("extscache/omni.usd.libs-*"))
+        if libs:
+            env["PYTHONPATH"] = str(libs[-1])
+            env["LD_LIBRARY_PATH"] = os.pathsep.join(x for x in (str(libs[-1] / "bin"), env.get("LD_LIBRARY_PATH", "")) if x)
+    return env
+
+
 def _row(item: str, status: str, detail: str, fix: str = "") -> dict[str, str]:
     row = {"item": item, "status": status, "detail": detail}
     if fix and status != "ok":
@@ -294,7 +318,7 @@ def course_setup_check(course_root: Any = None, microduck: Any = None, isaac: An
                              "viewports, which 6.2 keeps only in extsDeprecated",
                              "If that script fails with ModuleNotFoundError, enable isaacsim.core.utils in Window > "
                              "Extensions (or package with the Asset Transformer window instead, as the lesson shows)."))
-    venv = root / "synthetic-data" / "venv" / "Scripts" / "python.exe"
+    venv = venv_python(root / "synthetic-data" / "venv")
     rows.append(_row("Scoring venv (sdg)", "ok" if venv.is_file() else "warn", str(venv),
                      f"cd \"{root / 'synthetic-data'}\"; py -3.12 -m venv venv; venv\\Scripts\\pip install numpy pillow "
                      "onnxruntime opencv-python-headless matplotlib   (needed from sdg lesson 02; ask before installing)"))
@@ -373,15 +397,16 @@ def course_command(command: str, cwd: Any = None, microduck: Any = None, isaac: 
         kind = "isaac"
         if not isaac_path:
             return {"ok": False, "error": "No Isaac Sim 6.x install found for ./python.sh.", "fix": "Install Isaac Sim 6.2."}
-        exe = str(isaac_path / "python.bat")
+        exe = str(isaac_python(isaac_path))
         work = work or isaac_path
-        notes.append("./python.sh -> python.bat (Isaac's own Python with Kit; standalone scripts open a hidden app "
+        notes.append(f"./python.sh -> {Path(exe).name} (Isaac's own Python with Kit; standalone scripts open a hidden app "
                      "and can take minutes, the first run longer while shaders build)")
     elif program in ("venv/bin/python", "./venv/bin/python") or program.endswith("venv/bin/python"):
         kind = "venv"
         work = work or root / "synthetic-data"
-        exe = str(Path(work) / "venv" / "Scripts" / "python.exe")
-        notes.append("venv/bin/python -> venv\\Scripts\\python.exe (the course's scoring venv)")
+        exe = str(venv_python(Path(work) / "venv"))
+        if os.name == "nt":
+            notes.append("venv/bin/python -> venv\\Scripts\\python.exe (the course's scoring venv)")
     elif program in ("python3", "python"):
         if len(args) >= 2 and args[0] == "-m" and args[1] == "venv":
             return {"ok": False, "error": "Creating a venv / installing packages is a setup step: run it yourself "
@@ -506,11 +531,24 @@ def _alive(pid: int) -> bool:
             return str(pid) in out
         except Exception:  # noqa: BLE001
             return False
+    # POSIX: a finished child of this router stays a zombie (kill(pid, 0) still succeeds) until it is reaped.
     try:
-        os.kill(pid, 0)
-        return True
+        done_pid, _status = os.waitpid(pid, os.WNOHANG)
+        if done_pid == pid:
+            return False  # it had ended: now reaped
+    except ChildProcessError:
+        pass  # not our child (e.g. started by an earlier router): fall back to the checks below
     except OSError:
         return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:  # an un-reapable zombie of another parent counts as finished too
+        with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as handle:
+            return handle.read().rsplit(")", 1)[-1].split()[0] != "Z"
+    except OSError:
+        return True
 
 
 def course_run_status(job: Any = None, tail: int = 30) -> dict[str, Any]:

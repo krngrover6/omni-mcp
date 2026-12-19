@@ -726,7 +726,7 @@ def _scrubber(work: str):
     pieces = []
     for directory in variants:
         parts = [p for p in re.split(r"[\\/]+", directory) if p]
-        pieces.append(r"[\\/]+".join(re.escape(p) for p in parts))
+        pieces.append(r"[\\/]?" + r"[\\/]+".join(re.escape(p) for p in parts))  # [\\/]? = Linux root "/"
     pattern = re.compile("|".join(sorted(pieces, key=len, reverse=True)), re.IGNORECASE)
 
     def scrub(text: Any) -> str:

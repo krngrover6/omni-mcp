@@ -21,6 +21,8 @@ from .bridge import RPC_VERSION
 from .health import redact
 
 ROUTER_PORT, ISAAC_PORT, COMPOSER_PORT, STOCK_PORT, BOWERBOT_PORT = 9905, 9911, 9910, 9909, 8181
+# the router start script: the PowerShell one on Windows, its bash twin elsewhere
+START_ROUTER = "start-isaac-mcp.ps1" if os.name == "nt" else "./start-isaac-mcp.sh"
 PORTS = (ROUTER_PORT, ISAAC_PORT, COMPOSER_PORT, STOCK_PORT, BOWERBOT_PORT)
 TIMEOUT = 2.0
 _LISTEN = re.compile(r"^\s*TCP\s+(\S+):(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$", re.I)
@@ -37,9 +39,11 @@ APPS = {
 
 # ------------------------------------------------------------------------------------------------ collectors
 def listeners(run: Callable[..., Any] = subprocess.run) -> dict[int, list[int]]:
-    """{port: [pid, ...]} for the doctor's ports, from `netstat -ano -p tcp` (read-only)."""
+    """{port: [pid, ...]} for the doctor's ports, from `netstat -ano -p tcp` (Windows) or `ss -ltnp` (Linux),
+    read-only. On Linux a listener owned by another user (e.g. root's docker-proxy) shows pid -1 = "someone
+    listens, owner hidden"."""
     if os.name != "nt":
-        return {}
+        return _listeners_posix(run)
     try:
         done = run(["netstat", "-ano", "-p", "tcp"], capture_output=True, text=True, timeout=10, check=False)
     except (OSError, subprocess.SubprocessError):
@@ -57,11 +61,59 @@ def listeners(run: Callable[..., Any] = subprocess.run) -> dict[int, list[int]]:
     return found
 
 
-def processes(pids: list[int], run: Callable[..., Any] = subprocess.run) -> dict[int, dict[str, Any]]:
-    """{pid: {name, command_line, started}} via one read-only Get-CimInstance query."""
-    clean = sorted({int(p) for p in pids if isinstance(p, int) and p > 0})
-    if os.name != "nt" or not clean:
+_SS_LISTEN = re.compile(r"^\S+\s+\d+\s+\d+\s+(\S+):(\d+)\s+\S+(.*)$")
+
+
+def _listeners_posix(run: Callable[..., Any]) -> dict[int, list[int]]:
+    try:
+        done = run(["ss", "-ltnpH"], capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
         return {}
+    found: dict[int, list[int]] = {}
+    for line in (done.stdout or "").splitlines():
+        match = _SS_LISTEN.match(line.strip())
+        if not match:
+            continue
+        host, port = match.group(1).split("%", 1)[0], int(match.group(2))
+        if port not in PORTS or host not in ("127.0.0.1", "0.0.0.0", "*", "[::]", "[::1]", "::", "::1"):
+            continue
+        owners = [int(pid) for pid in re.findall(r"pid=(\d+)", match.group(3))] or [-1]
+        found.setdefault(port, [])
+        found[port].extend(pid for pid in owners if pid not in found[port])
+    return found
+
+
+def _processes_posix(pids: list[int]) -> dict[int, dict[str, Any]]:
+    """{pid: {name, command_line, started}} from /proc (read-only)."""
+    try:
+        boot = next(float(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines()
+                    if line.startswith("btime "))
+        ticks = os.sysconf("SC_CLK_TCK")
+    except (OSError, StopIteration, ValueError):
+        boot, ticks = None, None
+    out: dict[int, dict[str, Any]] = {}
+    for pid in pids:
+        base = Path(f"/proc/{pid}")
+        try:
+            name = (base / "comm").read_text().strip()
+            command = (base / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+            stat = (base / "stat").read_text().rsplit(")", 1)[-1].split()
+        except OSError:
+            continue
+        started = None
+        if boot is not None and ticks:
+            started = datetime.fromtimestamp(boot + int(stat[19]) / ticks).astimezone().isoformat()
+        out[pid] = {"name": name, "command_line": command, "started": started}
+    return out
+
+
+def processes(pids: list[int], run: Callable[..., Any] = subprocess.run) -> dict[int, dict[str, Any]]:
+    """{pid: {name, command_line, started}} via one read-only Get-CimInstance query (Windows) or /proc (Linux)."""
+    clean = sorted({int(p) for p in pids if isinstance(p, int) and p > 0})
+    if not clean:
+        return {}
+    if os.name != "nt":
+        return _processes_posix(clean)
     where = " OR ".join(f"ProcessId={pid}" for pid in clean)
     script = (f"Get-CimInstance Win32_Process -Filter '{where}' | Select-Object ProcessId,Name,CommandLine,"
               "@{n='Started';e={$_.CreationDate.ToString('o')}} | ConvertTo-Json -Compress")
@@ -261,13 +313,13 @@ def diagnose(
         if guard.get("status") in ("watching", "restarting"):
             router["plain"] += " The watchdog is set up and restarts it within about a minute."
             steps.append("Wait one minute (the watchdog restarts the router), then reconnect: /mcp in Claude Code. "
-                         "Still down after 2 minutes? Run start-isaac-mcp.ps1.")
+                         f"Still down after 2 minutes? Run {START_ROUTER}.")
         elif guard.get("status") == "gave_up":
             router["plain"] += " The watchdog gave up: the router crashed 4 times within an hour."
             steps.append("The router keeps crashing: open isaacsim-study/router.stderr.log (last lines) and ask Claude "
-                         "to explain them, then run start-isaac-mcp.ps1.")
+                         f"to explain them, then run {START_ROUTER}.")
         else:
-            steps.append("Start the router: run start-isaac-mcp.ps1 (or start Isaac Sim with its shortcut, which starts it).")
+            steps.append(f"Start the router: run {START_ROUTER}" + (" (or start Isaac Sim with its shortcut, which starts it)." if os.name == "nt" else "."))
     else:
         owner = owners[0]
         proc = info.get(owner, {})
@@ -290,7 +342,7 @@ def diagnose(
             elif report is None:
                 router.update(status="not_responding", plain="The router process is running but does not answer MCP requests.")
                 steps.append("Restart the router: close it (process "
-                             f"{owner}) and run start-isaac-mcp.ps1. Check isaacsim-study/router.stderr.log for errors.")
+                             f"{owner}) and run {START_ROUTER}. Check isaacsim-study/router.stderr.log for errors.")
             else:
                 router.update(status="healthy", plain="The router is running and answering.")
             started = _epoch(proc.get("started"))
@@ -299,7 +351,7 @@ def diagnose(
                 router["status"] = "needs_restart" if router["status"] == "healthy" else router["status"]
                 router["plain"] += (f" Its code changed on disk at {_when(changed)}, after it started at "
                                     f"{_when(started)}, so new tools are not loaded yet.")
-                steps.append(f"Restart the router to load the new code: close process {owner}, then run start-isaac-mcp.ps1.")
+                steps.append(f"Restart the router to load the new code: close process {owner}, then run {START_ROUTER}.")
             if router["pid_record"] != "ok":
                 router["plain"] += " The router.pid record is out of date (the launcher refreshes it next time)."
     target = None

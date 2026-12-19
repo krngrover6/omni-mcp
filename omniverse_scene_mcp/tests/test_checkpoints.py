@@ -485,7 +485,8 @@ def test_size_caps_refuse_or_skip_and_write_nothing():
         assert skipped["created"]
         assert [item["path"] for item in skipped["files"]] == ["scenes/main.usda"]  # the root is always copied
         reasons = {item["path"]: item["reason"] for item in skipped["not_copied"]}
-        assert reasons["./lighting.usda"] == "78 bytes is over the 52 bytes per-file cap"
+        lighting_bytes = (root / "proj" / "scenes" / "lighting.usda").stat().st_size  # 78 on Windows (CRLF)
+        assert reasons["./lighting.usda"] == f"{lighting_bytes} bytes is over the 52 bytes per-file cap"
         assert "per-file cap" in reasons["../assets/box.usda"] and "per-file cap" in reasons["../assets/crate.usdc"]
 
 
@@ -593,4 +594,5 @@ def test_links_that_leave_the_project_are_not_followed():
             assert checkpoints.list_checkpoints(_scene(root))["count"] == 1
         finally:
             if os.path.lexists(assets):
-                os.rmdir(assets)  # removes only the link, never the folder it points to
+                # removes only the link, never the folder it points to (junction: rmdir; symlink: unlink)
+                os.unlink(assets) if os.path.islink(assets) else os.rmdir(assets)

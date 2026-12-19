@@ -534,7 +534,8 @@ def test_insight_time_budget_shrinks_to_what_is_left_of_the_callers_wait():
     waited = server._dispatch(dict(queued, _queued_at=_time.monotonic() - 12.0))["result"]
     left = (kit_rpc._CALLER_WAIT_S - kit_rpc._RESULT_MARGIN_S - 12.0) * 1000.0
     assert waited["time_budget"]["limited_by_queue_wait"] is True and 0 < waited["budget_ms"] <= left
-    assert waited["seen_budget_ms"] == waited["budget_ms"] and waited["time_budget"]["queue_wait_ms"] >= 12_000
+    # within 1 ms: Linux's fine clock moves a few microseconds between the two reads (Windows ticks ~15 ms)
+    assert abs(waited["seen_budget_ms"] - waited["budget_ms"]) < 1.0 and waited["time_budget"]["queue_wait_ms"] >= 12_000
     gone = server._dispatch(dict(queued, _queued_at=_time.monotonic() - 60.0))["result"]
     assert gone["budget_ms"] == kit_rpc._MIN_BUDGET_MS and gone["time_budget"]["limited_by_queue_wait"] is True
     assert kit_rpc._CALLER_WAIT_S - kit_rpc._RESULT_MARGIN_S > kit_rpc.INSIGHT_MAX_BUDGET_MS / 1000.0

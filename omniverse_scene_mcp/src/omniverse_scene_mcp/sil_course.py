@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 WORKSPACE = Path(__file__).resolve().parents[3]
-ISAAC_PY = WORKSPACE / "isaacsim-6.2.0" / "python.bat"
+ISAAC_PY = WORKSPACE / "isaacsim-6.2.0" / ("python.bat" if os.name == "nt" else "python.sh")
 PASS_FRACTION, LATE_START_S, WALK_S = 0.8, 5.0, 30.0      # walk_verdict.py's rule
 DEFAULT_COMMAND = 0.25
 
@@ -197,9 +197,11 @@ print(json.dumps({"inputs": [{"name": i.name, "shape": dims(i)} for i in m.graph
 def _read_onnx(path: Path) -> dict:
     if not ISAAC_PY.is_file():
         return {"error": f"Isaac 6.2's Python not found at {ISAAC_PY} (it has the onnx package)"}
-    script = Path(os.environ.get("TEMP", ".")) / "omni_mcp_read_onnx.py"
+    import tempfile  # noqa: PLC0415
+
+    script = Path(tempfile.gettempdir()) / "omni_mcp_read_onnx.py"
     script.write_text(_READ_ONNX)
-    proc = subprocess.run(["cmd", "/c", str(ISAAC_PY), str(script), str(path)], capture_output=True, text=True,
+    proc = subprocess.run((["cmd", "/c"] if os.name == "nt" else []) + [str(ISAAC_PY), str(script), str(path)], capture_output=True, text=True,
                           timeout=180, cwd=str(ISAAC_PY.parent))
     line = next((ln for ln in reversed(proc.stdout.splitlines()) if ln.startswith("{")), None)
     if not line:
