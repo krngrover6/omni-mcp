@@ -104,9 +104,12 @@ def workspace_root() -> Path:
 
 
 def default_root() -> Path:
-    """$OMNIVERSE_ISAAC_ASSETS_ROOT, else <workspace>/isaacsim-assets-6.1.0."""
+    """$OMNIVERSE_ISAAC_ASSETS_ROOT, else the newest <workspace>/isaacsim-assets-X.Y.Z (6.1.0 when none is there)."""
     configured = os.environ.get(ENV_ROOT, "").strip()
-    return Path(configured) if configured else workspace_root() / DEFAULT_PACK_DIR
+    if configured:
+        return Path(configured)
+    from .kit_index import newest_folder
+    return workspace_root() / newest_folder(workspace_root(), "isaacsim-assets-", DEFAULT_PACK_DIR)
 
 
 def _fwd(path: Any) -> str:

@@ -28,12 +28,13 @@ import hashlib
 import json
 import math
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
 
 WORKSPACE = Path(__file__).resolve().parents[3]
-ISAAC_DIRS = ("isaacsim-6.1.0", "isaacsim-6.0.1")
+ISAAC_DIRS = ("isaacsim-6.1.0", "isaacsim-6.0.1") if os.name == "nt" else ("isaacsim-6.2.0", "isaacsim-6.1.0")  # Linux PC: 6.2 only
 MAX_SCAN = 200000
 DARK_MEAN = 30  # NVIDIA's checklist: RGB images are non-black (mean RGB > 30)
 MAX_NPY_BYTES = 64 * 1024 * 1024
@@ -520,7 +521,11 @@ def _schema_errors(validator: Any, data: Any) -> list[dict[str, str]]:
 
 
 def _asset_roots() -> list[Path]:
-    return [p for p in (WORKSPACE / "isaacsim-assets-6.1.0" / "Assets" / "Isaac" / "6.1",) if p.is_dir()]
+    """Assets/Isaac/<X.Y> of the newest local asset pack (6.2 on the Linux PC, 6.1 on the laptop)."""
+    from .kit_index import newest_folder
+    pack = newest_folder(WORKSPACE, "isaacsim-assets-", "isaacsim-assets-6.1.0")
+    version = ".".join(pack.rsplit("-", 1)[1].split(".")[:2])
+    return [p for p in (WORKSPACE / pack / "Assets" / "Isaac" / version,) if p.is_dir()]
 
 
 def _path_finding(label: str, value: Any, want_dir: bool) -> str | None:
@@ -528,6 +533,8 @@ def _path_finding(label: str, value: Any, want_dir: bool) -> str | None:
         return None
     if value.startswith(("http://", "https://", "omniverse://", "s3://")):
         return f"{label} is online ({value[:80]}...): every run needs internet; a local copy is faster and offline-safe."
+    if os.name != "nt" and re.match(r"^[A-Za-z]:[/\\\\]", value):
+        return f"{label} not found on disk: {value} is a Windows path; on this PC use the Linux path of that file."
     candidate = Path(value)
     if candidate.is_absolute():
         exists = candidate.is_dir() if want_dir else candidate.is_file()
@@ -537,7 +544,7 @@ def _path_finding(label: str, value: Any, want_dir: bool) -> str | None:
         if (root / "Isaac" / relative).exists() or (root / relative).exists():
             return None
     return (f"{label} '{value}' is a library path: it works only when Isaac's asset root points at a library that "
-            "has it (local isaacsim-assets-6.1.0 did not).")
+            "has it (the local asset pack did not).")
 
 
 def _suggestion(ira: dict[str, Any], yaml_path: Path) -> dict[str, Any]:

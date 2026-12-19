@@ -18,7 +18,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-_ISAAC = Path(__file__).resolve().parents[3] / "isaacsim-6.1.0" / "extscache"
+from .kit_index import newest_folder
+
+_WS = Path(__file__).resolve().parents[3]
+_ISAAC = _WS / newest_folder(_WS, "isaacsim-", "isaacsim-6.1.0") / "extscache"
 
 
 def pillow() -> Any:

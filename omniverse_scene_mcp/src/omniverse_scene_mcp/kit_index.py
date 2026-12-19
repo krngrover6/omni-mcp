@@ -35,6 +35,17 @@ def default_root() -> Path:
     return max(found)[1] if found else workspace / "isaacsim-6.1.0"
 
 
+def newest_folder(workspace: Path | str, prefix: str, fallback: str) -> str:
+    """Name of the newest <workspace>/<prefix>X.Y.Z folder ('isaacsim-6.2.0', 'isaacsim-assets-6.2.0'), else fallback.
+    Seen 2026-12-19 on the Linux PC: several tools still looked for the laptop's 6.1.0 folders, which are not there."""
+    found = []
+    for path in Path(workspace).glob(prefix + "*"):
+        match = re.fullmatch(re.escape(prefix) + r"(\d+)\.(\d+)\.(\d+)", path.name)
+        if match and path.is_dir():
+            found.append((tuple(int(x) for x in match.groups()), path.name))
+    return max(found)[1] if found else fallback
+
+
 def version_label(root: Path | str | None = None) -> str:
     """'6.2.0' from an isaacsim-6.2.0 folder; the folder name when it does not follow that pattern."""
     name = Path(root or default_root()).name

@@ -358,7 +358,8 @@ def _kind(name: str) -> str:
 def _props(path: str, root: Any) -> tuple[dict[tuple[str, str], Any], str, dict[str, str]]:
     from pxr import Sdf, Usd
 
-    stage = Usd.Stage.Open(str(path), Usd.Stage.LoadAll)
+    from .composer_review import _open  # also opens backups like nova_mat.usda.bak (seen 2026-12-19: crashed on them)
+    stage = _open(str(path))
     if not stage:
         raise ValueError(f"Could not open {path}")
     base = stage.GetPrimAtPath(root) if isinstance(root, str) and root.startswith("/") else stage.GetDefaultPrim()

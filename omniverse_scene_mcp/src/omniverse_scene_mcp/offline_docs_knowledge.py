@@ -215,7 +215,8 @@ def classify_extension(name: str) -> str:
 
 
 def default_install_root() -> Path:
-    return workspace_root() / DEFAULT_INSTALL_DIR
+    from .kit_index import newest_folder
+    return workspace_root() / newest_folder(workspace_root(), "isaacsim-", DEFAULT_INSTALL_DIR)
 
 
 def _candidate_roots(roots: str | Path | Iterable[str | Path] | None) -> list[Path]:

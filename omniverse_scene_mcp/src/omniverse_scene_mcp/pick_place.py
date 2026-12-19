@@ -69,6 +69,23 @@ EXAMPLES_EXTENSION = "isaacsim.robot.manipulators.examples"
 LOCAL_FRANKA_RELATIVE = "isaacsim-assets-6.1.0/Assets/Isaac/6.1/Isaac/Robots/FrankaRobotics/FrankaPanda/franka.usd"
 ISAAC_FOLDER = "isaacsim-6.1.0"
 
+
+def _local_franka_relative(workspace: Any) -> str:
+    """Franka in the newest local asset pack (Assets/Isaac/6.2 on the Linux PC), else the 6.1 path as before."""
+    from .kit_index import newest_folder
+    pack = newest_folder(workspace, "isaacsim-assets-", "")
+    if pack:
+        version = ".".join(pack.rsplit("-", 1)[1].split(".")[:2])
+        candidate = f"{pack}/Assets/Isaac/{version}/Isaac/Robots/FrankaRobotics/FrankaPanda/franka.usd"
+        if (Path(workspace) / candidate).is_file():
+            return candidate
+    return LOCAL_FRANKA_RELATIVE
+
+
+def _isaac_folder(workspace: Any) -> str:
+    from .kit_index import newest_folder
+    return newest_folder(workspace, "isaacsim-", ISAAC_FOLDER)
+
 _PRIM_PATH = re.compile(r"^(/[A-Za-z_][A-Za-z0-9_]*)+$")
 _FLOOR_NAME = re.compile(r"floor|ground", re.IGNORECASE)
 _OBJECT_NAME = re.compile(r"cube|object|box|block|part|workpiece|target|item", re.IGNORECASE)
@@ -1120,7 +1137,7 @@ def _floats(values: Any) -> str:
 
 
 def _settings_block(s: dict[str, Any]) -> str:
-    local = (default_workspace_root() / LOCAL_FRANKA_RELATIVE).as_posix()
+    local = (default_workspace_root() / _local_franka_relative(default_workspace_root())).as_posix()
     return f'''# ---------------------------------------------------------------------------------------------
 # Settings: everything in metres, Z is up, the Franka base sits at the origin (0, 0, 0).
 # ---------------------------------------------------------------------------------------------
@@ -1308,7 +1325,7 @@ run_coroutine(pick_and_place())
 
 
 def _python_bat() -> str:
-    return str(Path(default_workspace_root()) / ISAAC_FOLDER / ("python.bat" if os.name == "nt" else "python.sh"))
+    return str(Path(default_workspace_root()) / _isaac_folder(default_workspace_root()) / ("python.bat" if os.name == "nt" else "python.sh"))
 
 
 def _how_to_run(mode: str) -> list[str]:

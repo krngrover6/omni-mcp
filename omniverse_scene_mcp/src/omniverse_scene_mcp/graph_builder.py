@@ -34,10 +34,35 @@ def og_value(value: Any) -> Any:
 
 
 # --------------------------------------------------------------------------------------------------- node search
+def _isaac_root() -> Path:
+    from .kit_index import newest_folder
+    return workspace_root() / newest_folder(workspace_root(), "isaacsim-", ISAAC_FOLDER)
+
+
+def _ext_of(path: Path, root: Path) -> str:
+    """Extension name from the folder right under exts/ or extscache/ (version suffix cut off)."""
+    rel = path.relative_to(root).parts
+    return rel[1].split("-")[0] if len(rel) > 1 else ""
+
+
 @lru_cache(maxsize=1)
 def _node_index() -> tuple[dict[str, Any], ...]:
-    root = workspace_root() / ISAAC_FOLDER
+    """Every OmniGraph node of the installed Isaac Sim. Three sources, because installs differ (seen 2026-12-19: the
+    Linux 6.2 build has only 2 ogn/nodes.json catalogs, but 415 .ogn files, and some nodes, e.g. the conveyor, only
+    as their generated ogn/docs/Ogn<Name>.rst page): ogn/nodes.json catalogs, .ogn node files, then those doc pages."""
+    root = _isaac_root()
     rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add(node_id: str, name: str, description: Any, extension: str) -> None:
+        if node_id in seen:
+            return
+        seen.add(node_id)
+        if isinstance(description, list):
+            description = " ".join(str(x) for x in description)
+        rows.append({"id": node_id, "name": name, "description": " ".join(str(description).split()),
+                     "extension": extension})
+
     for pattern in ("exts/*/ogn/nodes.json", "extscache/*/ogn/nodes.json"):
         for path in sorted(root.glob(pattern)):
             try:
@@ -46,12 +71,34 @@ def _node_index() -> tuple[dict[str, Any], ...]:
                 continue
             extension = str(data.get("extension") or path.parent.parent.name.split("-")[0])
             for key, info in (data.get("nodes") or {}).items():
-                node_id = key if "." in key else f"{extension}.{key}"
-                description = info.get("description", "")
-                if isinstance(description, list):
-                    description = " ".join(description)
-                rows.append({"id": node_id, "name": info.get("uiName") or key.split(".")[-1],
-                             "description": str(description).strip(), "extension": extension})
+                add(key if "." in key else f"{extension}.{key}", info.get("uiName") or key.split(".")[-1],
+                    info.get("description", ""), extension)
+    for pattern in ("exts/*/**/*.ogn", "extscache/*/**/*.ogn"):
+        for path in sorted(root.glob(pattern)):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            extension = _ext_of(path, root)
+            for key, info in (data.items() if isinstance(data, dict) else ()):
+                if not isinstance(info, dict):
+                    continue
+                ui_name = info.get("uiName") or (info.get("metadata") or {}).get("uiName")
+                add(key if "." in key else f"{extension}.{key}", ui_name or key.split(".")[-1],
+                    info.get("description", ""), extension)
+    for pattern in ("exts/*/ogn/docs/Ogn*.rst", "extscache/*/ogn/docs/Ogn*.rst"):
+        for path in sorted(root.glob(pattern)):
+            try:
+                text = path.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            extension = _ext_of(path, root)
+            if any(known.rsplit(".", 1)[-1] == path.stem[3:] for known in seen):
+                continue  # the node is already listed under its real id from its .ogn file
+            title = re.search(r":title:\s*(.+)", text)
+            desc = re.search(r"\.\. <description>\s*(.*?)\s*\.\. </description>", text, re.S)
+            add(f"{extension}.{path.stem[3:]}", title.group(1).strip() if title else path.stem[3:],
+                desc.group(1) if desc else "", extension)
     return tuple(rows)
 
 
@@ -63,7 +110,7 @@ def node_search(keyword: str, limit: int = 15) -> dict[str, Any]:
         return {"ok": False, "error": "limit must be 1 to 50."}
     index = _node_index()
     if not index:
-        return {"ok": False, "error": f"No node indexes found under {ISAAC_FOLDER}/exts or extscache."}
+        return {"ok": False, "error": f"No node indexes found under {_isaac_root().name}/exts or extscache."}
     words = keyword.lower().split()
     scored = []
     for row in index:
