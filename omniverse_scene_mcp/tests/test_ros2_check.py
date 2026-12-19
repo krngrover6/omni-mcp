@@ -58,7 +58,16 @@ def test_ros_linux_install_facts_from_setup_ros_env_sh():
         kit = ros._scan_kit_files(root)[0]
         assert kit["enables_bridge_on_linux"] and not kit["enables_bridge_on_windows"] and kit["enables_bridge_here"]
         report = ros.environment_check(env={}, which=lambda name: None, workspace=folder, isaac_root=folder,
-                                       user_config=folder + "/missing.json")
+                                       user_config=folder + "/missing.json", ros_opt_root=folder + "/no_opt_ros")
         assert report["ready"]["bridge_enabled_at_startup"] and report["platform"] == "linux-x86_64"
         assert "ros-" in next(n["how"] for n in report["needs"] if n["code"] == "ros_cli_missing")
+        # installed from apt but not sourced: say 'source', not 'install'
+        opt = root / "opt_ros" / "jazzy"
+        opt.mkdir(parents=True)
+        (opt / "setup.bash").write_text("")
+        report = ros.environment_check(env={}, which=lambda name: None, workspace=folder, isaac_root=folder,
+                                       user_config=folder + "/missing.json", ros_opt_root=root / "opt_ros")
+        codes = [n["code"] for n in report["needs"]]
+        assert "ros_not_sourced" in codes and "ros_cli_missing" not in codes
+        assert report["ros_installed_in_opt"] == ["jazzy"] and "source /opt/ros/jazzy" in report["story"]
     assert ros.scrub({"x": "ubuntu"}, env={"DESKTOP_SESSION": "ubuntu"}) == {"x": "ubuntu"}

@@ -265,8 +265,18 @@ def asset_paths_report(scene: str) -> dict[str, Any]:
             stale = missing and str(path.resolve()).lower() not in used_missing
             counts["stale" if stale else "missing" if missing else kind] += 1
             if (kind in ("absolute", "remote") or missing) and not stale:
-                rows.append({"layer": layer.GetDisplayName(), "path": asset,
-                             "problem": "missing on disk" if missing else f"{kind} path"})
+                row = {"layer": layer.GetDisplayName(), "path": asset,
+                       "problem": "missing on disk" if missing else f"{kind} path"}
+                if missing and "\\" in asset and os.sep == "/":
+                    # Written on Windows: on Linux/macOS a backslash is part of the file name, not a folder
+                    # separator (seen 2026-12-19: my_microduck.usda -> './microduck\microduck.usda', robot empty).
+                    fixed = asset.replace("\\", "/")
+                    fixed_path = _kind_of(fixed, base)[1]
+                    row["problem"] = "windows backslash path"
+                    row["fix"] = (f"Write it with forward slashes: {fixed}"
+                                  + (" (that file exists)." if fixed_path is not None and fixed_path.exists()
+                                     else " (still check that file exists)."))
+                rows.append(row)
     return {"ok": True, "read_only": True, "layers": len(layers), "counts": dict(counts),
             "problems": rows[:30], "more_problems": max(0, len(rows) - 30),
             "app_provided": sorted({str(u) for u in unresolved if str(u).endswith(".mdl") and ":" not in str(u)}),

@@ -679,7 +679,8 @@ def _install_check(isaac_root: Path) -> dict[str, Any]:
 
 def environment_check(*, env: Mapping[str, str] | None = None, which: Callable[[str], str | None] | None = None,
                       runner: Runner | None = None, probe_cli: bool = False, isaac_root: str | Path | None = None,
-                      user_config: str | Path | None = None, workspace: str | Path | None = None) -> dict[str, Any]:
+                      user_config: str | Path | None = None, workspace: str | Path | None = None,
+                      ros_opt_root: str | Path | None = None) -> dict[str, Any]:
     """Read-only ROS 2 readiness check of this PC. Only safe values are echoed (distro, RMW name, domain id); path
     variables are reported as set/entry counts and secret-looking values are scrubbed. With probe_cli=True and a ros2
     command on PATH, 'ros2 --help' is run once (allowlisted, 8 s timeout); nothing else is executed."""
@@ -753,7 +754,17 @@ def environment_check(*, env: Mapping[str, str] | None = None, which: Callable[[
                                                                             if WINDOWS else "."),
              "In Isaac Sim: Window > Extensions > search 'ROS 2 Bridge' > toggle on (tick AUTOLOAD to keep it), or "
              "launch with --enable isaacsim.ros2.bridge. Needs your approval: it changes how Isaac starts.")
-    if not cli_path:
+    installed_distros = [] if WINDOWS else sorted(
+        d.name for d in (Path(ros_opt_root) if ros_opt_root else Path("/opt/ros")).glob("*")
+        if (d / "setup.bash").is_file())
+    if not cli_path and installed_distros:
+        # Installed from apt but not sourced in this shell (seen 2026-12-19: Jazzy installed, tool said install it)
+        need("action", "ros_not_sourced",
+             "ROS 2 " + ", ".join(installed_distros) + " is installed in /opt/ros, but this shell has not loaded it, "
+             "so 'ros2' is not on PATH here.",
+             "In each ROS terminal run: source /opt/ros/" + installed_distros[-1] + "/setup.bash (to make it "
+             "automatic, add that line to ~/.bashrc - only with your approval). Nothing to install.")
+    elif not cli_path:
         need("action", "ros_cli_missing",
              "No 'ros2' command on PATH, so you cannot list or echo topics from this shell yet.",
              ("Isaac Sim publishes without it. To verify topics on Windows, NVIDIA's route is a ROS 2 Jazzy Pixi "
@@ -819,12 +830,15 @@ def environment_check(*, env: Mapping[str, str] | None = None, which: Callable[[
     story += (f"Isaac will most likely use ROS 2 {isaac_distro} with {prediction['rmw_implementation']} on domain "
               f"{domain['effective']}. ")
     story += ("A ros2 command is available here." if cli_path else
+              f"ROS 2 {installed_distros[-1]} is installed but not loaded in this shell: source "
+              f"/opt/ros/{installed_distros[-1]}/setup.bash first." if installed_distros else
               "There is no ros2 command on this PC yet, so topics can be published by Isaac but not checked from a "
               "terminal.")
     result = {
         "ok": ready_isaac,
         "ready": {"isaac_side": ready_isaac, "ros_side": ready_ros, "bridge_enabled_at_startup": bool(enabled_in)},
         "ros_cli_found": bool(cli_path),
+        "ros_installed_in_opt": installed_distros,
         "ros_cli_path": cli_path,
         "ros_cli_probe": probe,
         "pixi_found": bool(pixi),

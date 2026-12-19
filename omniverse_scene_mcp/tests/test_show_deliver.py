@@ -175,3 +175,17 @@ def test_asset_validator_run_uses_nvidias_engine_and_checks_rule_names():
     for name in ("scene_camera_frame", "scene_lighting_rig", "project_package", "asset_paths_fix", "project_git_files"):
         assert features.FEATURES[name].mutates, name
     assert not features.FEATURES["asset_validator_run"].mutates and not features.FEATURES["asset_paths_report"].mutates
+
+
+def test_paths_report_names_windows_backslash_paths():
+    import os
+    if os.sep != "/":
+        return  # on Windows the backslash IS a folder separator
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "duck").mkdir()
+        (root / "duck" / "duck.usda").write_text('#usda 1.0\ndef Xform "Duck"\n{\n}\n')
+        (root / "robot.usda").write_text('#usda 1.0\ndef "R" (\n    prepend references = @./duck\\duck.usda@\n)\n{\n}\n')
+        rows = s.asset_paths_report(str(root / "robot.usda"))["problems"]
+        assert rows and rows[0]["problem"] == "windows backslash path", rows
+        assert "./duck/duck.usda" in rows[0]["fix"] and "exists" in rows[0]["fix"]

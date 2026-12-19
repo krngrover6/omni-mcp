@@ -135,11 +135,22 @@ class _Prim:
         elif key.startswith("has:"):
             want = key[4:]
             names = [n for n in p.GetPropertyNames()]
-            v = any(n == want or n.startswith(want) for n in names)
+            # an applied API schema counts too: has:PhysicsRigidBodyAPI (seen 2026-12-19 on Toyota_03: 0 found)
+            v = any(n == want or n.startswith(want) for n in names) or want in p.GetAppliedSchemas()
         else:  # pragma: no cover - _parse refuses unknown fields
             v = None
         self.cache[key] = v
         return v
+
+
+def _match_field(row: "_Prim", field: str, op: str, want: Any) -> bool:
+    """api holds several schema names: 'api == X' means 'X is one of them' (seen 2026-12-19: a prim with
+    PhysicsRigidBodyAPI + PhysxRigidBodyAPI + PhysicsMassAPI never matched 'api == PhysicsRigidBodyAPI')."""
+    value = row.get(field)
+    if field.lower() == "api" and op in ("==", "!=") and isinstance(want, str):
+        hit = want.lower() in str(value or "").lower().split()
+        return hit if op == "==" else not hit
+    return _match(value, op, want)
 
 
 def _match(value: Any, op: str, want: Any) -> bool:
@@ -196,7 +207,7 @@ def scene_query(stage: Any, where: Any, root_path: Any = None, limit: Any = 50,
         if scanned > MAX_SCAN:
             break
         row = _Prim(prim, ctx)
-        if all(_match(row.get(f), op, v) for f, op, v in clauses):
+        if all(_match_field(row, f, op, v) for f, op, v in clauses):
             t = str(prim.GetTypeName()) or "(typeless)"
             by_type[t] = by_type.get(t, 0) + 1
             if len(matches) < lim:

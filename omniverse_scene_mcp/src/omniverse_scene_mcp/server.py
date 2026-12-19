@@ -98,6 +98,11 @@ def _read_workspace_document(name: str) -> str:
     if filename is None:
         raise ValueError(f"Unknown workspace document: {name}")
     path = _workspace_root() / filename
+    if not path.is_file():
+        # NEW_PROJECT_CONTEXT_TEMPLATE.md was lost in the 2026-11-17 cleanup; say so instead of a bare Errno 2
+        present = [k for k, f in allowed.items() if (_workspace_root() / f).is_file()]
+        raise FileNotFoundError(f"{filename} is not in the workspace (it may have been lost or moved). "
+                                f"Documents that exist: {', '.join(present) or 'none'}.")
     return path.read_text(encoding="utf-8")
 
 

@@ -57,3 +57,14 @@ def test_collection_report_hides_default_light_links():
     assert "redParts" in names and r["default_light_links_hidden"] >= 1
     red = next(c for c in r["collections"] if c["collection"] == "redParts")
     assert red["members"] >= 2 and red["role"] == "named group"
+
+
+def test_api_equals_one_of_several_schemas_and_has_api():
+    s = Usd.Stage.CreateInMemory()
+    car = s.DefinePrim("/World/Car", "Xform")
+    for api in ("PhysicsRigidBodyAPI", "PhysxRigidBodyAPI", "PhysicsMassAPI"):
+        car.AddAppliedSchema(api)
+    s.DefinePrim("/World/Plain", "Xform")
+    assert q.scene_query(s, "api == PhysicsRigidBodyAPI")["found"] == 1
+    assert q.scene_query(s, "has:PhysicsRigidBodyAPI")["found"] == 1
+    assert q.scene_query(s, "api != PhysicsRigidBodyAPI")["found"] == 2  # /World and /World/Plain
