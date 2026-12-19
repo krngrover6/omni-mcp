@@ -107,11 +107,20 @@ def start_sdg(project_dir: str, name: str = 'dataset_run', *, camera: str = '/Wo
                 # Seen live in Isaac 6.1: after a camera read and Stop, Replicator sat in STOPPING and skipped every
                 # step ("in the process of stopping, step skipped"), yet the job said completed with no images.
                 app = importlib.import_module('omni.kit.app').get_app()
-                for _ in range(600):
+                for frame in range(600):
                     if 'stopping' not in str(rep.orchestrator.get_status()).lower(): break
+                    if frame == 60:
+                        # Seen live 2026-12-19 (Isaac 6.2): a camera reader cached by sensor_read kept Replicator in
+                        # STOPPING for good; releasing it (sensor_release) let the pilot write its frames at once.
+                        try:
+                            from . import sensors as _sensors
+                            job['released_sensor_readers'] = _sensors.release_sensor_live().get('released', [])
+                        except Exception:  # noqa: BLE001 - sensors module not usable here: keep waiting
+                            pass
                     await app.next_update_async()
                 else:
-                    raise RuntimeError('Replicator stayed in STOPPING for 600 frames; try again in a moment')
+                    raise RuntimeError('Replicator stayed in STOPPING for 600 frames; try again in a moment '
+                                       '(sensor_release frees camera readers left by sensor_read)')
                 rep.set_global_seed(seed)
                 product = rep.create.render_product(camera, (width, height))
                 writer = rep.WriterRegistry.get('BasicWriter')

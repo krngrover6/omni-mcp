@@ -112,6 +112,7 @@ def live_pick(robot_root: str, object_path: str, place_position: Any, pace: floa
         return {**base, "ok": False, "error": "pace must be from 0.2 (slow, more time per phase) to 1 (Isaac's default)."}
     if isinstance(grip_height, bool) or not isinstance(grip_height, (int, float)) or not -0.03 <= grip_height <= 0.05:
         return {**base, "ok": False, "error": "grip_height must be from -0.03 to 0.05 metres."}
+    _drop_if_stopped()
     if _JOB.get("running"):
         return {**base, "ok": False, "error": "A live pick is already running: wait, or call robot_live_pick_stop."}
     # Seen live in Composer: this said only "Press Play"; first check the app has Isaac and the path is a robot.
@@ -210,9 +211,19 @@ def _finish(result: str) -> None:
         handle.unsubscribe()
 
 
+def _drop_if_stopped() -> None:
+    """Physics step events stop firing when the timeline is STOPPED, so a pick that was running then would stay
+    'running' forever and refuse every new pick (seen live 2026-12-19, Isaac 6.2: 'already running' 130 s after
+    Stop). Stop resets the arm and the object anyway, so such a pick is over: finish it as 'stopped_by_timeline'."""
+    if _JOB.get("running") and jc._timeline_state()[0] == "stopped":
+        _finish("stopped_by_timeline")
+
+
 def live_pick_status() -> dict[str, Any]:
-    """KIT-ONLY, READ-ONLY. Progress of the live pick: running or finished (done / timed_out / failed), the
-    controller phase, physics steps, and where the object is now compared with the place position."""
+    """KIT-ONLY, READ-ONLY. Progress of the live pick: running or finished (done / timed_out / failed /
+    stopped_by_timeline), the controller phase, physics steps, and where the object is now compared with the place
+    position."""
+    _drop_if_stopped()
     if not _JOB:
         return {"ok": True, "read_only": True, "running": False, "message": "No live pick has been started."}
     now = _object_position(_JOB.get("object", "")) if _JOB.get("object") else None

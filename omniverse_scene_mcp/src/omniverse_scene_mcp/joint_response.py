@@ -112,9 +112,17 @@ def joint_step_measure(joint: str, step: float = 30.0, frames: int = 180, dry_ru
     if isinstance(step, bool) or not isinstance(step, (int, float)) or not step:
         return {"ok": False, "error": "step must be a non-zero number (degrees for a hinge)"}
     stage = usd.get_context().get_stage()
-    prim = stage.GetPrimAtPath(joint) if stage and isinstance(joint, str) else None
+    prim = stage.GetPrimAtPath(joint) if stage and isinstance(joint, str) and joint.startswith("/") else None
+    if not prim and stage and isinstance(joint, str) and joint and "/" not in joint:
+        # a bare name as robot_joint_table lists it ('panda_joint1'; seen 2026-12-19: refused as 'No joint at')
+        hits = [p for p in stage.Traverse() if p.GetName() == joint and p.IsA(UsdPhysics.Joint)]
+        if len(hits) > 1:
+            return {"ok": False, "error": f"{len(hits)} joints are named {joint!r}: give the full path",
+                    "candidates": [str(p.GetPath()) for p in hits[:10]]}
+        prim = hits[0] if hits else None
+        joint = str(prim.GetPath()) if prim else joint
     if not prim:
-        return {"ok": False, "error": f"No joint at {joint!r}"}
+        return {"ok": False, "error": f"No joint at {joint!r} (give its path or its name from robot_joint_table)"}
     revolute = prim.IsA(UsdPhysics.RevoluteJoint)
     if not revolute and not prim.IsA(UsdPhysics.PrismaticJoint):
         return {"ok": False, "error": f"{joint} is not a revolute or prismatic joint"}

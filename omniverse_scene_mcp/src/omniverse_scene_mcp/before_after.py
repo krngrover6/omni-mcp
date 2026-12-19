@@ -20,6 +20,10 @@ def where_changed(regions: list[dict[str, Any]], changed_percent: float | None) 
                "layer, outside the view, or invisible)."
     ranked = sorted(regions, key=lambda r: r.get("changed_percent", 0), reverse=True)
     strong = [r for r in ranked if r.get("changed_percent", 0) >= max(5.0, ranked[0]["changed_percent"] / 2)]
+    if not strong:  # a tiny change (seen 2026-12-19: 0.06%) passes no 5% bar: name the areas that changed most
+        strong = [r for r in ranked if r.get("changed_percent", 0) > 0][:3]
+    if not strong:
+        return f"{changed_percent:.1f}% of the pixels changed, spread too thinly to point at one area."
     places = [f"{_ROWS[r['row']]} {_COLUMNS[r['column']]}" for r in strong[:3]]
     spread = "all over the picture" if len(strong) >= 10 else "mostly at the " + ", ".join(places)
     return f"{changed_percent:.1f}% of the pixels changed, {spread}."
