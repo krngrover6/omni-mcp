@@ -161,3 +161,16 @@ def test_trim_content_keeps_short_answers_and_cuts_long_ones_between_results():
     assert trimmed and len(text) <= 2000
     assert text.startswith("Title 'Result 0'") and text.endswith("x")  # ends after a whole result
     assert "Title 'Result 4'" not in text or text.count("Title '") == text.count("x" * 400)
+
+
+def test_upstream_error_text_is_not_reported_as_ok():
+    """Seen live 2026-12-19: usd-code-mcp ran, but NVIDIA's hosted model answered 'DEGRADED'; the router said ok."""
+    from omniverse_scene_mcp.knowledge import _upstream_error
+
+    degraded = ("ERROR: Error retrieving USD knowledge: [400] Bad Request Function id 'x': DEGRADED function "
+                "cannot be invoked")
+    message = _upstream_error(degraded)
+    assert message and "NVIDIA's side" in message and "docs_search" in message
+    assert _upstream_error("ERROR: something odd").startswith("The doc server reported an error")
+    assert _upstream_error("## Result 1\nInstanceable prims share a prototype.") is None
+    assert _upstream_error("") is None

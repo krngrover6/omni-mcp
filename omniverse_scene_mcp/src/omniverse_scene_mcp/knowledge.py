@@ -41,6 +41,19 @@ def _flatten_tool_content(result: Any) -> str:
     return "\n".join(parts).strip()
 
 
+def _upstream_error(text: str) -> str | None:
+    """The NVIDIA doc servers report a failed search as plain text ('ERROR: Error retrieving USD knowledge: [400]
+    ... DEGRADED function cannot be invoked'), not as an MCP error. Seen 2026-12-19: that came back as ok=True."""
+    head = (text or "").lstrip()[:600]
+    if not head.upper().startswith("ERROR"):
+        return None
+    if "DEGRADED" in head or "[5" in head or "[4" in head or "410" in head:
+        return ("The doc server is running, but NVIDIA's online search model behind it did not answer (it said: "
+                f"{head[:200]}). This is on NVIDIA's side: try again later. Offline instead: docs_search or "
+                "usd_docs_search.")
+    return f"The doc server reported an error: {head[:300]}"
+
+
 def _max_content_chars() -> int:
     try:
         return max(1000, int(os.environ.get("OMNIVERSE_KNOWLEDGE_MAX_CHARS", "12000")))
@@ -120,6 +133,10 @@ class StreamableMCPKnowledgeBackend:
                         "selection_reason": selection.explanation,
                         "content": content,
                     }
+                    upstream_error = _upstream_error(full)
+                    if upstream_error:
+                        answer["ok"] = False
+                        answer["message"] = upstream_error
                     if trimmed:
                         answer["trimmed"] = (
                             f"Showing the top results ({len(content):,} of {len(full):,} characters). "

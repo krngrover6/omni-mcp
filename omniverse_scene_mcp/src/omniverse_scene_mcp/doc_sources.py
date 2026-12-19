@@ -133,7 +133,7 @@ def attach(result: dict[str, Any], ask: Callable[[list[str]], list[dict[str, Any
         "note": ("Sources are the top NVIDIA USD doc hits for each problem: read them to confirm the rule, they are "
                  "search results, not proof." if found else
                  "No doc sources found" + (f": {errors[0]}" if errors else ".") +
-                 " Is the doc server running? docker start usd-code-mcp"),
+                 ("" if errors and "NVIDIA's side" in errors[0] else " Is the doc server running? docker start usd-code-mcp")),
     }
     if len(codes) < len({f.get('code') for f in findings}):
         result["docs"]["skipped"] = f"Sources only for the first {MAX_CODES} kinds of problem."

@@ -478,9 +478,12 @@ def _docs(calls: list[str], problems: list[dict[str, Any]], ask: Callable[[list[
         sources = parse_sources(answer.get("content", "")) if isinstance(answer, dict) and answer.get("ok") else []
         pages.append({"about": name, "sources": sources})
     found = sum(bool(p["sources"]) for p in pages)
+    upstream = next((a.get("message") for a in answers if isinstance(a, dict) and not a.get("ok") and a.get("message")),
+                    None)
     return {"ok": found > 0, "pages": pages,
             "note": "Top NVIDIA USD doc hits for the main calls: open them to confirm the code matches the docs."
-            if found else "The doc server answered without sources; check it is running (docker start usd-code-mcp)."}
+            if found else (upstream or "The doc server answered without sources; check it is running "
+                                       "(docker start usd-code-mcp).")}
 
 
 MAX_SCENE_BYTES = 20_000_000
